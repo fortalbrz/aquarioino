@@ -1,0 +1,13 @@
+# local sketches: may hold real Wi-Fi / MQTT credentials
+/etc/
+/test/
+/aquarioino/aquarioino_nodemcu.ino/
+
+# Claude Code: local state and reports
+/.superpowers/
+/.claude/settings.local.json
+/.claude/*.lock
+
+# builds
+/build/
+__pycache__/
