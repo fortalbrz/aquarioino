@@ -73,7 +73,7 @@ wires move **only when Wi-fi is used**:
 | pin 18 (TX1) | GPIO 16 (RX2) | through a divider: 1k in series, 2k from the ESP32 pin to GND (5 V -> 3.3 V) |
 | pin 19 (RX1) | GPIO 17 (TX2) | direct |
 | GND | GND | required |
-| - | 5V / VIN | from the 5 V power supply (peaks of ~500 mA), not from the Mega 5 V pin |
+| - | USB port | power from a 5 V USB phone charger (peaks of ~500 mA), not from the Mega 5 V pin |
 
 The sketch refuses to compile if a relay uses pin 18 or 19 with Wi-fi. Boards with an ESP32-WROVER use GPIO 16 and 17
 for memory: the pins are flags on the ESP32 sketch.

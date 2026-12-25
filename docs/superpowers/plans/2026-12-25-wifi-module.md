@@ -44,21 +44,21 @@
 
 **Interfaces:** Produces `enum Setting : byte {SETTING_TEMP_MAX, SETTING_TEMP_MIN, SETTING_PH_MAX, SETTING_PH_MIN, SETTING_FEEDER_TURNS}` and `bool changeSetting(Setting setting, float value)`, that returns false for refused values. `onNumberChange` calls it.
 
-- [ ] Failing test `testSetCommands`: `set temp max: 30.5` -> `_temperatureMax` 30.5; `set temp max: 40`, `set temp max: abc`, `set temp max: 25` (below the minimum) and `set color: 1` change nothing; `set ph min: 7`, `set feeder turns: 3`; `time: 25 12 2026 21 43 07` -> clock 21:43
-- [ ] Implement on `executeMqttCommand`; numbers with `strtod`, the whole text must be a number
-- [ ] Simulation passes, README lists the commands, commit `feat(aquarioino): add set and time commands`
+- [x] Failing test `testSetCommands`: `set temp max: 30.5` -> `_temperatureMax` 30.5; `set temp max: 40`, `set temp max: abc`, `set temp max: 25` (below the minimum) and `set color: 1` change nothing; `set ph min: 7`, `set feeder turns: 3`; `time: 25 12 2026 21 43 07` -> clock 21:43
+- [x] Implement on `executeMqttCommand`; numbers with `strtod`, the whole text must be a number
+- [x] Simulation passes, README lists the commands, commit `feat(aquarioino): add set and time commands`
 
 ### Task 2: Mega side of the link
 
-**Files:** Modify `aquarioino/aquarioino.ino`, `tests/host/mocks.h` (Serial1), `tests/host/run.py` (sketch flags), `tests/host/test_aquarioino.cpp`; Create `tests/host/link_shim.h`
+**Files:** Modify `aquarioino/aquarioino.ino`, `tests/host/mocks.h` (Serial1), `tests/host/run.py` (sketch flags), `tests/host/test_aquarioino.cpp`; Create `tests/host/test_aquarioino_link.cpp`
 
 **Interfaces:** Consumes `changeSetting`. Produces the protocol above, and `handleNetwork()` for the Wi-fi mode.
 
-- [ ] `run.py`: a simulation is (sketch, mocks, test, flags); adds `aquarioino` with `USE_WIFI_MODULE=true`
-- [ ] `link_shim.h`: gives the names of the LAN entities (`sensorAlarm.state`, `chkDrainSwitch.command(...)`) on top of the link, so all current tests run in both modes
-- [ ] Failing tests: `testLinkValues` (all 24 names received in 12 s, a change is sent in 1 s), `testLinkCommands` (answers `ok` and `invalid`, a repeated id feeds once, the same id 11 s later feeds again), `testLinkNoise` (wrong checksum, 200 characters without a line end, cut line), `testLinkFullBuffer` (`availableForWrite` always 0: control goes on)
-- [ ] Implement: flag, conditional pins, `static_assert` for pins 18 and 19, `uint8_t crc8(const char* text)`, sender of one line for each loop, receiver without waits
-- [ ] Simulations pass, Mega compiles in both ways, commit `feat(aquarioino): add serial link for the wi-fi module`
+- [x] `run.py`: a simulation is (sketch, mocks, test, flags); adds `aquarioino` with `USE_WIFI_MODULE=true`
+- [x] All current tests run in both modes (done on task 3 with the real ESP32 sketch, instead of a `link_shim.h`)
+- [x] Failing tests: `testLinkValues` (all 24 names received in 12 s, a change is sent in 1 s), `testLinkCommands` (answers `ok` and `invalid`, a repeated id feeds once, the same id 11 s later feeds again), `testLinkNoise` (wrong checksum, 200 characters without a line end, cut line), `testLinkFullBuffer` (`availableForWrite` always 0: control goes on)
+- [x] Implement: flag, conditional pins, `static_assert` for pins 18 and 19, `uint8_t crc8(const char* text)`, sender of one line for each loop, receiver without waits
+- [x] Simulations pass, Mega compiles in both ways, commit `feat(aquarioino): add serial link for the wi-fi module`
 
 ### Task 3: ESP32 sketch
 
@@ -66,18 +66,18 @@
 
 **Interfaces:** Consumes the protocol. Entity variables have the same names of the LAN code.
 
-- [ ] Failing tests: values reach the entities; each switch, button and number sends its command; unavailable after 30 s of silence and back with the next line; retries at 1 s, 3 attempts; nothing is sent while the Mega is silent; scene with 5 switches; json published on `aquarioino/state`, and discarded with another size; text sensors published again after a reconnection; `ha/datetime` becomes `time: ...`
-- [ ] Implement the sketch
-- [ ] Both ends on `run.py`: lines written by the Mega simulation are read by the ESP32 one, and the commands of the ESP32 are executed by the Mega with the answer `ok`
-- [ ] Simulations pass, ESP32 compiles, commit `feat(aquarioino_wifi): add ESP32 wi-fi module`
+- [x] Failing tests: values reach the entities; each switch, button and number sends its command; unavailable after 30 s of silence and back with the next line; retries at 1 s, 3 attempts; nothing is sent while the Mega is silent; scene with 5 switches; json published on `aquarioino/state`, and discarded with another size; text sensors published again after a reconnection; `ha/datetime` becomes `time: ...`
+- [x] Implement the sketch
+- [x] Both ends on `run.py`: lines written by the Mega simulation are read by the ESP32 one, and the commands of the ESP32 are executed by the Mega with the answer `ok`
+- [x] Simulations pass, ESP32 compiles, commit `feat(aquarioino_wifi): add ESP32 wi-fi module`
 
 ### Task 4: CI and docs
 
 **Files:** Modify `.github/workflows/build.yml`, `Readme.md`
 
-- [ ] CI compiles `aquarioino` with `USE_WIFI_MODULE=true`, and `aquarioino_wifi`
-- [ ] README: "LAN or Wi-fi" section (choice, wiring, divider, relay wires, flashing order), flags of both sketches, change log
-- [ ] Links and flags checked, commit `docs: explain how to choose LAN or wi-fi`, push, pull request on top of `fix/firmware-review`
+- [x] CI compiles `aquarioino` with `USE_WIFI_MODULE=true`, and `aquarioino_wifi`
+- [x] README: "LAN or Wi-fi" section (choice, wiring, divider, relay wires, flashing order), flags of both sketches, change log
+- [x] Links and flags checked, commit `docs: explain how to choose LAN or wi-fi`, push, pull request on top of `fix/firmware-review`
 
 ### Task 5: independent review
 
