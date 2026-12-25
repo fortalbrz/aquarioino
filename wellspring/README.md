@@ -8,7 +8,7 @@ This project is a small "zen" water fountain (with an buddha statue) controlled 
 ![logo](https://github.com/fortalbrz/aquarioino/blob/main/wellspring/img/image.png?raw=true)
 
 
-[Home Assistant](https://home-assistant.io) is free and open-source software used for home automation. It serves as an integration platform and smart home hub, allowing users to control smart home devices. This project objective is to control and integrate a small "Buddha" water fountain with Home Assistant using the [MQTT]((https://www.home-assistant.io/integrations/mqtt/)) protocol. The MQTT (aka MQ Telemetry Transport) is a machine-to-machine or "*Internet of Things*" connectivity protocol on top of TCP/IP. It allows extremely lightweight publish/subscribe messaging transport.
+[Home Assistant](https://home-assistant.io) is free and open-source software used for home automation. It serves as an integration platform and smart home hub, allowing users to control smart home devices. This project objective is to control and integrate a small "Buddha" water fountain with Home Assistant using the [MQTT](https://www.home-assistant.io/integrations/mqtt/) protocol. The MQTT (aka MQ Telemetry Transport) is a machine-to-machine or "*Internet of Things*" connectivity protocol on top of TCP/IP. It allows extremely lightweight publish/subscribe messaging transport.
 
  - **Video**: **[YouTube](https://youtu.be/lmJE7mUcy5U)** [pt]
 
@@ -62,13 +62,13 @@ This project should communicate with a MQTT broker (e.g., *mosquitto broker*), i
 ## Circuit Wiring Instruction (step by step):
 
 
-[[wiring diagram]]:
+Connections:
   - power:
     - NodeMCU (GND) -> power supply 5vdc (negative/Gnd)
     - NodeMCU (Vin) -> power supply 5vdc (positive/Vcc)  
-  - relay module (2-channels - sets "NUMBER_OF_RELAYS" as "1" for use a single relay module)):
-    - Relay 2 ch (VCC) -> power supply 5vdc (negative/Gnd)
-    - Relay 2 ch (GND) -> power supply 5vdc (positive/Vcc)
+  - relay module (2-channels - sets "NUMBER_OF_RELAYS" as "1" for use a single relay module):
+    - Relay 2 ch (VCC) -> power supply 5vdc (positive/Vcc)
+    - Relay 2 ch (GND) -> power supply 5vdc (negative/Gnd)
     - Relay 2 ch (In 1) [water pump] -> NodeMCU (D4)
     - Relay 2 ch (In 2) [extra outlet] -> NodeMCU (D5)  
   - push buttons (optional - set "USE_PUSH_BUTTONS" as false to ignore):
@@ -85,7 +85,7 @@ This project should communicate with a MQTT broker (e.g., *mosquitto broker*), i
     - resistor 1k ohms terminal 2 -> BC548 transistor "A" base (pin 2 - leg at middle)
     - BC548 transistor "A" emitter (pin 3 - right leg) -> -5 V power source (GND)
     - BC548 transistor "A" collector (pin 1 - left leg) -> 480 ohms resistor "led" terminal 1 (connects 20 up to leds in parallel at this point)
-    - 480 ohms resistor "led" terminal 1 -> Led terminal 2 (negative/bevel) (connects up to 20 leds in parallel)
+    - 480 ohms resistor "led" terminal 2 -> Led terminal 2 (negative/bevel) (connects up to 20 leds in parallel)
     - Led terminal 1 (positive) -> +5 V power source (Vcc) (connects 20 up to leds in parallel at this point)    
   - buzzer: (optional - set "PLAY_TUNES" as false to ignore)
     - NodeMCU "D6" -> resistor 1k ohms terminal 1
@@ -118,12 +118,14 @@ This project should communicate with a MQTT broker (e.g., *mosquitto broker*), i
   - [CH340g USB/Serial driver](https://bit.ly/44WdzVF) (windows 11 compatible driver)  
   - driver install instructions ([pt](https://bit.ly/3ZqIqc0))
 
-The ESP-01 module should be programed with the sketch with the [Arduino IDE](https://www.arduino.cc/en/software):
+The NodeMCU should be programed with the sketch with the [Arduino IDE](https://www.arduino.cc/en/software):
   - go to File > Preferences
   - on "Additional boards manager", set the value "http://arduino.esp8266.com/stable/package_esp8266com_index.json"
   - go to Tools > Board > Board Manager
   - search for "**ESP8266**"
-  - install the ESP8266 Community package ("**esp8266**" by *ESP8266 Community*)//   
+  - install the ESP8266 Community package ("**esp8266**" by *ESP8266 Community*)
+  - go to Tools > Manage Libraries and install "**PubSubClient**" (by *Nick O'Leary*) and "**ArduinoJson**" (by *Benoit Blanchon*, version 7)
+  - changes Wi-fi, MQTT and the others [configuration flags](#configuration-flags) at the beginning of the sketch
   - select board "**NodeMCU 1.0 (ESP-12E Module)**" and connected COM port (checks at Windows "device manager")
   - select Sketch > Upload
 
@@ -140,7 +142,7 @@ Adds the line on *configuration.yaml*:
      mqtt: !include mqtt.yaml
 
 
-And creates a file "*[mqtt.yaml](https://github.com/fortalbrz/aquarioino/blob/main/bettaino/mqtt.yaml)*" as follow:
+And creates a file "*[mqtt.yaml](https://github.com/fortalbrz/aquarioino/blob/main/wellspring/mqtt.yaml)*" as follow:
 
 
       - switch:
@@ -166,9 +168,10 @@ And creates a file "*[mqtt.yaml](https://github.com/fortalbrz/aquarioino/blob/ma
         enabled_by_default: true
         optimistic: false
         qos: 0
-        retain: true
+        retain: false
         device_class: "outlet"
         icon: mdi:fountain
+
       - switch:
         #
         # buddha fountain (main bedroom) - enables led lights: on/off
@@ -190,9 +193,10 @@ And creates a file "*[mqtt.yaml](https://github.com/fortalbrz/aquarioino/blob/ma
         enabled_by_default: true
         optimistic: false
         qos: 0
-        retain: true
+        retain: false
         device_class: "outlet"
         icon: mdi:led-strip
+
       - switch:
         #
         # buddha fountain (main bedroom) - enables power outlet (on/off)
@@ -214,15 +218,16 @@ And creates a file "*[mqtt.yaml](https://github.com/fortalbrz/aquarioino/blob/ma
         enabled_by_default: true
         optimistic: false
         qos: 0
-        retain: true
+        retain: false
         device_class: "outlet"
         icon: mdi:power-plug
-      
+
+**remark**: older versions of this file used "*retain: true*" on switches: see [clearing old retained commands](#clearing-old-retained-commands).
 
 
 ## MQTT topics:
 
-   - **bettaino/available**: sensors availability [*"online"/"offline"*]
+   - **wellspring/available**: sensors availability [*"online"/"offline"*]
 
    - **wellspring/cmd**: pushes commands to NodeMCU [*home assistant -> wellspring*]:
      - "*pump on/off*": turns on/off the water pump
@@ -233,7 +238,7 @@ And creates a file "*[mqtt.yaml](https://github.com/fortalbrz/aquarioino/blob/ma
      - "*refresh*": update MQTT state [debug only]
 
 
-   - **bettaino/state**: retrieves NodeMCU states as json [*bettaino -> home assistant*]
+   - **wellspring/status**: retrieves NodeMCU states as json [*wellspring -> home assistant*]
 
 
          {
@@ -247,6 +252,62 @@ And creates a file "*[mqtt.yaml](https://github.com/fortalbrz/aquarioino/blob/ma
 
 
 
+### MQTT commands (ready to use)
+
+The commands bellow use the *mosquitto* clients ([download](https://mosquitto.org/download/); on Debian / Ubuntu: `sudo apt install mosquitto-clients`). Replace *BROKER_IP*, *MQTT_USER* and *MQTT_PASS* by the same values set on the sketch (without user and password on the broker, removes `-u` and `-P`).
+
+Watch everything that the solution publishes (keep it running on another terminal):
+
+```
+mosquitto_sub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t "wellspring/#" -v
+```
+
+Operation:
+
+```
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t wellspring/cmd -m "refresh"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t wellspring/cmd -m "pump on"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t wellspring/cmd -m "pump off"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t wellspring/cmd -m "light on"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t wellspring/cmd -m "light off"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t wellspring/cmd -m "relay2 on"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t wellspring/cmd -m "relay2 off"
+```
+
+Sounds:
+
+```
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t wellspring/cmd -m "beep"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t wellspring/cmd -m "play"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t wellspring/cmd -m "play brahms"
+```
+
+**[IMPORTANT]** never publish commands with the "*retain*" flag (`-r`): the broker would send them again at each reconnection, and that may turn on a pump by itself.
+
+### Clearing old retained commands
+
+Older versions of *mqtt.yaml* used "*retain: true*" on the switches. **After loading the new *mqtt.yaml* on home assistant**, clears the old command from the broker (just once):
+
+```
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t wellspring/cmd -r -n
+```
+
+In order to check it: this command should show nothing (it ends after 3 seconds, a "timed out" message is ok):
+
+```
+mosquitto_sub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t wellspring/cmd --retained-only -W 3 -v
+```
+
+Without the *mosquitto* clients: on home assistant, go to *Developer tools* > *Actions*, choose "*mqtt.publish*" and runs it (YAML mode) with:
+
+```yaml
+action: mqtt.publish
+data:
+  topic: wellspring/cmd
+  payload: ""
+  retain: true
+```
+
 ### Configuration flags
   
 
@@ -254,14 +315,23 @@ And creates a file "*[mqtt.yaml](https://github.com/fortalbrz/aquarioino/blob/ma
 |----------------------------|---------|-----------------------------------------------------------------------------------------------|
 | WIFI_SSID                  |         | Wi-fi SSID                                                                                    |
 | WIFI_PASSWORD              |         | Wi-fi password                                                                                |
-| MQTT_BROKER_ADDRESS MQTT   |         | MQTT broker server ip address                                                                 |
+| MQTT_BROKER_ADDRESS        |         | MQTT broker server ip address                                                                 |
 | MQTT_BROKER_PORT           | 1883    | MQTT broker port                                                                              |
 | MQTT_USERNAME              |         | MQTT broker username                                                                          |
 | MQTT_PASSWORD              |         | MQTT broker password                                                                          |
-| MQTT_DEVICE_ID             |         | MQTT session identifier (changes for more then one gardeino on the same MQTT broker)          |
+| MQTT_DEVICE_ID             |         | MQTT session identifier (changes for more than one device on   the same MQTT broker)          |
 | PLAY_TUNES                 | true    | enables play music themes (disables to not assembly the buzzer)                               |
 | USE_PUSH_BUTTONS           | true    | enables play tactile push buttons (disables to not assembly the push buttons)                 |
 | NUMBER_OF_RELAYS           | 2       | 1 for single relay module, 2 for 2-channels relay module                                      |
+| MQTT_COMMAND_TOPIC         |         | MQTT topic for commands (default: "wellspring/cmd")                                           |
+| MQTT_STATUS_TOPIC          |         | MQTT topic for states (default: "wellspring/status")                                          |
+| MQTT_AVAILABILITY_TOPIC    |         | MQTT topic for availability (default: "wellspring/available")                                 |
+| MQTT_STATUS_UPDATE_TIME    | 300000  | maximum time to send the states, in miliseconds (5 min)                                       |
+| MQTT_AVAILABILITY_TIME     | 60000   | time to send the availability, in miliseconds (1 min)                                         |
+| MQTT_RETRY_TIME            | 15000   | time between MQTT connection attempts, in miliseconds                                         |
+| MQTT_CONNECT_TIMEOUT       | 2000    | maximum time waiting for the MQTT broker, in miliseconds                                      |
+| SERIAL_BAUDRATE            | 9600    | serial monitor baud rate (debug)                                                              |
+| BUTTON_PRESSING_TIME       | 300     | time to avoid double button press, in miliseconds                                             |
 | DEBUG_MODE                 | false   | true to debug on serial monitor (debug), false otherwise                                      |
 
 

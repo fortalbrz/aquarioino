@@ -3,6 +3,7 @@
           # Fish tank - low water level: on/off
           #
           name: "Fish Tank Low Water Level"
+          unique_id: aquarium_home_low_water_level
           state_topic: "bettaino/state"
           value_template: "{{ value_json.water_low }}"
           payload_on: "on"
@@ -36,7 +37,7 @@
           enabled_by_default: true
           optimistic: false
           qos: 0
-          retain: true
+          retain: false
           device_class: "outlet"
           icon: mdi:spotlight-beam
 
@@ -61,7 +62,7 @@
           enabled_by_default: true
           optimistic: false
           qos: 0
-          retain: true
+          retain: false
           device_class: "outlet"
           icon: mdi:pump
 
@@ -86,7 +87,7 @@
           enabled_by_default: true
           optimistic: false
           qos: 0
-          retain: true
+          retain: false
           device_class: "outlet"
           icon: mdi:pump
 
@@ -105,7 +106,6 @@
           qos: 0
           retain: false
           entity_category: "config"
-          device_class: "restart"
 
       - button:
           #
@@ -122,4 +122,21 @@
           qos: 0
           retain: false
           entity_category: "config"
-          device_class: "restart"
+
+      - binary_sensor:
+          #
+          # Fish tank - water reposition pump was blocked (exceeded its maximum time): on/off
+          #
+          name: "Fish Tank Water Reposition Failure"
+          unique_id: aquarium_home_water_reposition_failure
+          state_topic: "bettaino/state"
+          value_template: "{{ value_json.repo_fail }}"
+          payload_on: "on"
+          payload_off: "off"
+          availability:
+            - topic: "bettaino/available"
+              payload_available: "online"
+              payload_not_available: "offline"
+          qos: 0
+          device_class: "problem"
+          icon: mdi:water-alert

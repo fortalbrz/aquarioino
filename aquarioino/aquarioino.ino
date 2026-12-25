@@ -1,7 +1,7 @@
 //------------------------------------------------------------------------------------------------------------------
 //
 //
-// AQUARIO.INO - Aquarium Automation with Home Assistant
+// AQUARIO.INO - Aquarium Automation with Home Assistant/MQTT
 //
 //                                 _.'.__
 //                              _.'      .
@@ -21,13 +21,22 @@
 // source code: https://github.com/fortalbrz/aquarioino
 // see readme: https://github.com/fortalbrz/aquarioino#readme
 //
-// making off: https://youtu.be/3CjU-o5LTEI (version 1.0)
-// overview: https://youtu.be/8RszBkeuUlk (version 1.0)
+// For a "light" version of this project please check: https://github.com/fortalbrz/aquarioino/tree/main/bettaino
 //
-// optimed fpr Arduino Mega 2560 pro mini (CI CH340G)
+//
+// making off: https://youtu.be/3CjU-o5LTEI (version 1.0) [pt]
+// overview: https://youtu.be/8RszBkeuUlk (version 1.0) [pt]
+//
+// optimized for Arduino Mega 2560 pro mini (CI CH340G)
 // - 70 digital I/O, 16 analog inputs, 14 PWM, 4 UART
 //
 // Change log:
+//   - version 2.1:
+//     - [IMPORTANT] heater relay moved from pin 20 to pin 22 (pin 20 is the I2C bus): rewire it before flashing!
+//     - non-blocking main loop: buttons, water levels and MQTT are always being checked
+//     - safety limits for pumps and heater (see "water safety" flags)
+//     - pH sensor readings, water levels, alarm and weather forecast sensors on home assistant
+//     - timers and alarm bounds are saved on EEPROM
 //   - version 2.0: IoT 
 //     - home assistant integration (MQTT)
 //     - 200 programmable timers
@@ -95,7 +104,7 @@
 // - 1 BMP180 barometer - https://produto.mercadolivre.com.br/MLB-1335729819-barmetro-bmp180-sensor-de-presso-e-temperatura-arduino-_JM
 // - 1 pH sensor PH4502C - https://produto.mercadolivre.com.br/MLB-1894057619-modulo-sensor-de-ph-ph4502c-com-eletrodo-sonda-bnc-arduino-_JM
 // - 1 relay module with 8 channels (5 V) - https://produto.mercadolivre.com.br/MLB-1758954385-modulo-rele-rele-5v-8-canais-para-arduino-pic-raspberry-pi- _JM
-// - 2 float water level sensors and 2 x 220 olhm resistors - https://produto.mercadolivre.com.br/MLB-1540418150-sensor-de-nivel-de-agua-boia-para-arduino-esp8266-esp32-_JM
+// - 2 float water level sensors and 2 x 10k olhm resistors (pull-down) - https://produto.mercadolivre.com.br/MLB-1540418150-sensor-de-nivel-de-agua-boia-para-arduino-esp8266-esp32-_JM
 // - 1 stepper motor with driver (optinal stepper motor feeder)
 // - 1 power source 5v 1A (any voltage between 6 V and 9 V)
 // - 1 trimpot 10k
@@ -128,6 +137,7 @@
 //       - "DHT sensor library" by Adafruit
 //       - "RTClib" by Adafruit
 //       - "home-assistant-integration" by David Chyrzynsky
+//       - "EthernetENC" by Juraj Andrassy (ENC28J60 module) or "Ethernet" by Arduino (W5100/W5500 modules)
 //
 // Assembly 
 //   The water levels sensors are used for:
@@ -135,7 +145,7 @@
 //   - automation of water replenishment due evaporation losses
 //   - automation of the partial water change (PWC) routine
 //   The water levels sensors are optional, in the sense that their use can be disabled using the configuration flags. 
-//   However, the features above will be suppressed. Tthe sensors are expected to be mounted as *closed* for full water level and *opened* for low water level. 
+//   However, the features above will be suppressed. The sensors are expected to be mounted as *closed* for full water level and *opened* for low water level. 
 //
 //   The figure bellow, shows the main solution components with focus on water pumps and water level sensors:
 //
@@ -150,9 +160,8 @@
 //   -------------------------     --------------------------------------------------     -----------------------------    
 //       T A N K / Aquarium                            S U M P                                adds water to aquarium
 //
-//  [water level 1] - "drain pump" water level sensor: detects that the aquarium water level is low 
-//                    (activates the "water reposition" pump)
-//  [water level 2] - "sump pump" water level sensor: protects the sump pump
+//  [water level 1] - "drain pump" water level sensor: detects that the PWC has removed enough water (stops the drain pump)
+//  [water level 2] - "sump pump" water level sensor: protects the sump pump and activates the "water reposition" pump
 //  [sump pump]     - pushes water from sump back to aquarium (as usual)
 //  [drain pump]    - (cheap/low flow pump) removes dirt water from aquarium into waste/sink 
 //                    (used on first step of the automated partial water change / PWC routine)
@@ -161,24 +170,25 @@
 //                              and second step of automated partial water change / PWC routine)
 //
 //
-// - "drain" pump and "drain" water level sensor are mounted at aquarium/fisk tank as show (with the "drain" water level sensors at maximum aquarium level)
+// - "drain" pump and "drain" water level sensor are mounted at aquarium/fisk tank as show (with the "drain" water level sensor at the level where the PWC should stop draining)
 // - "sump" pump and "sump" water level sensor are mounted at sump tank as show (with the "sump" water level sensors at minimum level for sump pump safety)
 // - "water reposition" pump is mounted a external water container ("water reposition tank)
 //
-// The "drain" water level sensor and "water reposition" pump work together in the automation of water replenishment due evaporation losses (optional, see config flags). 
-// Whenever the water level drops (at water level sensor), the water reposition pump pushes more water into the fisk tank (keeping it stable).
-// This feature is optional and can be disabled using the[configuration flags. 
+// The "sump" water level sensor and "water reposition" pump work together in the automation of water replenishment due evaporation losses (optional, see config flags). 
+// Evaporation lowers the sump level: whenever it drops below the sensor, the water reposition pump pushes more water into the fisk tank,
+// that overflows into the sump.
+// This feature is optional and can be disabled using the configuration flags. 
 // In that case, "water reposition container", "water reposition pump" and the water level sensor can be dismissed. 
 // Notice that the flow performance demand over the "water reposition pump" is very low, and a really cheap / low flow pump (~ 3w) is strongly recommended.  
 //
 // As expected, the "sump" pump pushed water from sump back into fisk tank. The "sump" water sensor level 
 // turn of the sump pump case water level is to low (preventing it from running without water).
 //
-// More over, "sump" pump, "sumo" water level sensor, "drain" pump and "drain" water level sensor 
+// More over, "sump" pump, "sump" water level sensor, "drain" pump and "drain" water level sensor 
 // work together in the automation of the partial water change (PWC) routine (optional, see config flags). 
 // Using a ingenious teamwork, the solution perform 2 main steps:
 //   - step 1: removes dirt water from aquarium / fisk tank into waste/sink
-//   - step *: pushes water from the external water container (with conditioned water) into aquarium / fisk tank, until the original water level.
+//   - step 2: pushes water from the external water container (with conditioned water) into aquarium / fisk tank, until the original water level.
 //
 // This feature is also optional and can be disabled using the configuration flags. 
 // In that case, "water reposition container", "water reposition pump", "drain" pump and "drain" water level sensor can be dismissed. 
@@ -213,17 +223,15 @@
 //   - https://hackaday.com/2014/10/14/diy-auto-fish-feeder-feeds-fish-automatically/) 
 //   - https://flourishingplants.com/how-to-make-an-automatic-fish-feeder-with-simple-materials/)
 //
-// Remark: in this step up, the relay pin (RELAY_FEEDER_PIN) is free to be used as an extra relay for any application 
-// (the same if feeding routine is disabled at all - ENABLE_FEEDING false).
-//
-// TODO:
-//  - use push buttons by interuption
+// Remark: if the feeding routine is disabled at all (ENABLE_FEEDING false), the relay pin (RELAY_FEEDER_PIN) is free 
+// to be used as an extra relay for any application.
 //
 //------------------------------------------------------------------------------------------------------------------
 //
-// 2023 - Jorge Albuquerque (jorgealbuquerque@gmail.com)
+// 2023 - 2026 - Jorge Albuquerque (jorgealbuquerque@gmail.com)
 //
 #include <Wire.h>
+#include <SPI.h>
 #include <OneWire.h>
 #include <LiquidCrystal.h>
 #include <DallasTemperature.h>
@@ -231,35 +239,57 @@
 #include <DHT.h>
 #include <EEPROM.h>
 #include <RTClib.h>
-#include <Ethernet.h>
-#include <ArduinoHA.h>
 //
 // Configuration flags (enables or disables features in order to "skip" unwanted hardware)
 //
 #define USE_LCD_DISPLAY true                       // enables/disables LCD display (disable it to not use the LCD display)
 #define USE_HOME_ASSISTANT true                    // enables/disables home assistant integration (disable it to not use the LAN ethernet module)
+#define USE_ETHERNET_ENC28J60 true                 // true for the ENC28J60 ethernet module ("EthernetENC" library), false for W5100/W5500 modules ("Ethernet" library)
 #define USE_WATER_PH_SENSOR true                   // enables/disables water pH sensor (disable it to not use the Ph4502c sensor)
 #define USE_WATER_TEMPERATURE_SENSOR true          // enables/disables water temperature sensor (disable it to not use the DS18B20 temperature sensor)
 #define USE_AIR_TEMPERATURE_SENSOR true            // enables/disables air temperature and humidity sensor (disable it to not use the DHT11 sensor)
 #define USE_AIR_PRESSURE_SENSOR true               // enables/disables air pressure sensor (disable it to not use the BMP085 sensor)
 #define USE_WATER_LEVEL_SENSORS true               // enables/disables water level sensors (disable it to not use the water level sensors)
-#define USE_RTC_CLOCK true                         // enables/disables clock (disable it to not use the RTC module)
+#define USE_RTC_CLOCK true                         // enables/disables clock (disable it to not use the RTC module): timers require the clock!
 #define USE_RELAYS true                            // enables/disables relays (disable it to not use the relay module)
 #define USE_PUSH_BUTTONS true                      // enables/disables push buttons (disable it to not use the push buttons)
 #define USE_STANDALONE_TIMERS true                 // enables/disables timers
-#define USE_EEPROM false                           // enables/disables EEPROM 
+#define USE_EEPROM true                            // enables/disables EEPROM (keeps timers and alarm bounds after a power loss)
 #define ENABLE_LIGHTS_TIMER true                   // enables/disables lights timers
 #define ENABLE_UV_FILTER_TIMER true                // enables/disables UV filter timers
 #define ENABLE_FEEDING true                        // true for uses "feeding" relay as feeder, false for uses it as regular extra relay
 #define ENABLE_FEEDING_TIMER true                  // enables/disables feeding timers
 #define FEEDING_AS_PUSH_BUTTON true                // true for feeding using a external feeder push button or false for use a step motor as feeder (see docs)
-#define ENABLE_SENSOR_ALARMS true                  // enables/disables sensor alarming
+#define ENABLE_SENSOR_ALARMS true                  // enables/disables alarm messages (pump, heater and water level protections are always on)
 #define ENABLE_WEATHER_STATION true                // enables/disables standalone weather station (requires air pressure sensor BMP085)
-#define MAX_NUMBER_OF_TIMERS 50                    // maximum number of programmable timers (default: 50)
+#define MAX_NUMBER_OF_TIMERS 50                    // maximum number of programmable timers (default: 50, maximum: 200)
 #define FEEDER_STEPPER_MOTOR_PULSER_PER_TURN 200   // number of pulses per turn on stepper motor feeder
 #define STEPPER_MOTOR_DELAY 700                    // time delay (in microseconds) between the motor steps (use it for change the rotation speed)
-#define FEEDER_TURNS 1                             // default number of feeder turns (comple cycles)
+#define FEEDER_TURNS 1                             // default number of feeder turns (complete cycles)
+#define FEEDER_TURNS_MAX 10                        // maximum number of feeder turns
+#define FEEDER_PUSH_TIME 300                       // how long the external feeder button is kept "pressed" (in miliseconds)
 #define LAMBDA_EWMA 0.96                           // exponential weighted mean average lambda
+//
+// water safety (all times in miliseconds)
+//
+// [IMPORTANT] these limits are what stops a flood when a water level sensor fails: measure how long your pumps
+// really need and set the limits just above it!
+//
+#define WATER_SENSOR_LOW_LEVEL_TIME 1000UL         // the sensor must report "low" for this long to be trusted (avoids false positives)
+#define WATER_SENSOR_HIGH_LEVEL_TIME 20000UL       // the sensor must report "ok" for this long to be trusted (also is the "water refill" margin)
+#define WATER_REPOSITION_MAX_TIME 300000UL         // maximum continuous run of the water reposition pump on evaporation refill (default: 5 min)
+#define WATER_REPOSITION_DAILY_MAX_TIME 600000UL   // maximum run of the water reposition pump on 24 hours, PWC not included (default: 10 min)
+#define PWC_DRAIN_MAX_TIME 1200000UL               // maximum continuous run of the drain pump (default: 20 min)
+#define PWC_SUMP_MAX_TIME 300000UL                 // PWC: maximum time to empty the sump into the aquarium (default: 5 min)
+#define PWC_REFILL_MAX_TIME 1800000UL              // PWC: maximum time to refill with fresh water (default: 30 min)
+#define TEMPERATURE_HYSTERESIS 0.3                 // cooler stops (and heater is released) this much below the maximum temperature (C)
+//
+// pH sensor (PH4502C) calibration: see docs!
+//
+#define PH_NEUTRAL_VOLTAGE 2.50                    // voltage measured at a pH 7.0 buffer solution
+#define PH_VOLTAGE_PER_UNIT 0.18                   // voltage drop for each pH unit
+//
+#define ALTITUDE_METERS 0                          // your altitude (in meters): required for sea level pressure
 
 //
 // MQTT configuration
@@ -272,11 +302,26 @@
 #define MQTT_STATES_TOPIC "aquarioino/state"       // MQTT state topic prefix 
 #define MQTT_COMMAND_TOPIC "aquarioino/cmd"        // MQTT topic for custom text commands
 #define MQTT_TIME_SYNC_TOPIC "ha/datetime"         // [optional] home assistant MQTT topic that broadcast current date/time (see the docs)
-#define MQTT_AVAILABILITY_TIME 60000               // time to send MQTT availability (default: 1 min)
+#define MQTT_AVAILABILITY_TIME 60000UL             // time to send MQTT availability (default: 1 min)
+//
+// tasks periods (in miliseconds)
+//
+#define CONTROL_TIME 100UL                         // water levels, PWC, safety and relays
+#define CLOCK_TIME 1000UL                          // real time clock and timers
+#define SENSORS_TIME 5000UL                        // temperature, pH, humidity and pressure
+#define DISPLAY_PAGE_TIME 5000UL                   // LCD page rotation
+#define PRESSURE_HISTORY_TIME 1800000UL            // weather station samples (default: 30 min)
+#define NETWORK_RETRY_TIME 30000UL                 // retry time for ethernet / MQTT connection
+#define NETWORK_DHCP_TIMEOUT 5000UL                // maximum time waiting for an ip address
+#define NETWORK_CONNECT_TIMEOUT 2000               // maximum time waiting for the MQTT broker
+#define BUTTON_DEBOUNCE_TIME 50UL                  // push button debounce
+#define LOOP_FROZEN_TIME 30000U                    // pumps and heater are turned off if the main loop freezes for this long (maximum: 65000)
+#define CLOCK_MAX_FAILURES 10                      // consecutive clock reading failures (one each second) to suspend the timers
+#define DHCP_REBIND_FAILED 3                       // "Ethernet.maintain" result (do not change)
 //
 // debug & testing flags
 //
-#define DEBUG_MODE true                            // enable/disables serial debugging messages
+#define DEBUG_MODE false                           // enable/disables serial debugging messages
 // testing routines: enable flags to test hardware / wiring 
 #define DEBUG_LCD_ROUTINE false                    // test routine for LCD display (shows test message)
 #define DEBUG_RTC_ROUTINE false                    // test routine for RTC (shows curent time)
@@ -289,6 +334,8 @@
 //
 // pins definitions (Arduino Mega 2560 pro mini)
 //
+// reserved: 20/21 (I2C: clock and barometer) and 50 to 53 (SPI: ethernet)
+//
 // LCD
 #define LCD_PIN_RS 12                              // LCD pin 4   
 #define LCD_PIN_ENABLED 11                         // LCD pin 6   
@@ -298,26 +345,23 @@
 #define LCD_PIN_D7 2                               // LCD pin 14
 // relays
 #define RELAY_SIZE 8                               // do not change: 8 channels relay recommended!
-#define RELAY_HEATER_PIN 20                        // relay heater (normally open, common on 110vac)
+#define RELAY_HEATER_PIN 22                        // relay heater (normally open, common on 110vac) - [IMPORTANT] it was 20 up to version 2.0: conflicts with I2C!
 #define RELAY_LIGHTS_PIN 19                        // relay lightening (normally open, common on 110vac)
 #define RELAY_FILTER_UV_PIN 18                     // relay filter UV (normally open, common on 110vac)
 #define RELAY_SUMP_PUMP_PIN 17                     // relay sump pump (normally open, common on 110vac)
 #define RELAY_DRAIN_PUMP_PIN 16                    // relay drain pump (normally open, common on 110vac)
-#define RELAY_WATER_REPOSITION_PUMP_PIN 13         // relay water reposition pump (normally open, common on 110vac)
+#define RELAY_WATER_REPOSITION_PUMP_PIN 13         // relay water reposition pump (normally open, common on 110vac) - remark: shared with the builtin led
 #define RELAY_COOLER_FAN_PIN 14                    // relay cooler fan (normally open, common on 5v/12vdc)
 #define RELAY_FEEDER_PIN 15                        // relay feeder (normally open, common on short circuit at my old boyu feeder "feed button")
-// water level sensors
-#define DRAIN_WATER_LOW_LEVEL_SENSOR_PIN 23        // this water level sensor should be located at maximum aquarium level (see diagram above)
+// water level sensors: HIGH = water ok (sensor closed to 5v), LOW = low water (sensor opened, 10k pull-down resistor to Gnd)
+#define DRAIN_WATER_LOW_LEVEL_SENSOR_PIN 23        // this water level sensor should be located where the PWC must stop draining (see diagram above)
 #define SUMP_WATER_LOW_LEVEL_SENSOR_PIN 24         // this water level sensor should be located at minimum level of the sump pump (see diagram above)
 // LAN ethernet module
-#define ETHERNETMODULE_PIN_CS 10                   // Ethernet ECN28J60 (CS)
-#define ETHERNETMODULE_PIN_INT 3                   // Ethernet ECN28J60 (INT)
-// analog sensors
-#define WATER_TEMPERATURE_SENSOR_DS18B20_PIN 7     // sensor DS18B20 (analog)  
-#define AIR_TEMPERATURE_SENSOR_DHT11_PIN 8         // sensor DHT11   (analog)
-#define AIR_PRESSURE_SENSOR_BMP180_PIN_SDA 20      // sensor BMP180  (analog) - Arduino Mega 2560
-#define AIR_PRESSURE_SENSOR_BMP180_PIN_SCL 21      // sensor BMP180  (analog) - Arduino Mega 2560
-#define WATER_PH_SENSOR_PH450C_PIN 6               // sensor Ph4502c (analog)
+#define ETHERNETMODULE_PIN_CS 10                   // Ethernet ENC28J60 (CS)
+// sensors
+#define WATER_TEMPERATURE_SENSOR_DS18B20_PIN 7     // sensor DS18B20 (digital, 1-wire)
+#define AIR_TEMPERATURE_SENSOR_DHT11_PIN 8         // sensor DHT11   (digital)
+#define WATER_PH_SENSOR_PH450C_PIN A6              // sensor Ph4502c (analog)
 // buttons and leds
 #define PUSH_BUTTON_TURN_OFF_PIN 25
 #define PUSH_BUTTON_RESTART_PIN 26
@@ -337,9 +381,9 @@
 #define TEXT_GOOD_NIGHT F("Boa noite!")
 #define TEXT_AIR_TEMPERATURE F("Temp Ar: ")
 #define TEXT_AIR_HUMIDITY F("Umid Ar: ")
-#define TEXT_AIR_PRESSURE F("Pres Atm: ")
+#define TEXT_AIR_PRESSURE F("P Atm: ")
 #define TEXT_ALTITUDE F("Altitude: ")
-#define TEXT_WATER_TEMPERATURE F("Temp agua: ")
+#define TEXT_WATER_TEMPERATURE F("T agua: ")
 #define TEXT_WATER_PH F("pH agua: ")
 #define TEXT_MIN F("Min: ")
 #define TEXT_MAX F("Max: ")
@@ -349,19 +393,21 @@
 #define TEXT_OFF F("OFF")
 #define TEXT_TIMER F("TIMER")
 #define TEXT_FEED F("Feed: ")
+#define TEXT_ALARM_PWC_FAILED F("Falha na TPA!")
+#define TEXT_ALARM_PUMP_TIMEOUT F("Bomba bloqueada!")
 #define TEXT_ALARM_LOW_WATER_LEVEL F("Nivel agua baixo")
-#define TEXT_ALARM_HIGH_TEMPERATURE F("Temp alta: ")
-#define TEXT_ALARM_LOW_TEMPERATURE F("Temp baixa: ")
+#define TEXT_ALARM_TEMPERATURE_SENSOR F("Falha sensor T!")
+#define TEXT_ALARM_HIGH_TEMPERATURE F("T alta: ")
+#define TEXT_ALARM_LOW_TEMPERATURE F("T baixa: ")
 #define TEXT_ALARM_HIGH_PH F("Ph alto: ")
 #define TEXT_ALARM_LOW_PH F("Ph baixo: ")
 #define TEXT_PWC_STARTING F("T P A")
 #define TEXT_DRAINING_WATER F("Drenando agua...")
-#define TEXT_REPLACING_WATER F("Repondo agua... ")
-#define TEXT_CHECKING F("Verificando...  ")
-#define TEXT_PWC_FINISHED F("TPA encerrado...")
+#define TEXT_CHECKING F("Verificando...")
+#define TEXT_REPLACING_WATER F("Repondo agua...")
 #define TEXT_MANUAL_CLEANING F("Limpeza manual")
 #define TEXT_TURN_STARTING F("Iniciando...")
-#define TEXT_TURN_OFF F("Desligando")
+#define TEXT_TURN_OFF F("Desligado")
 #define TEXT_LOCAL_FORECAST F("Forecast local:")
 #define TEXT_WEATHER_NO_FORECAST F("Sem previsao")
 #define TEXT_WEATHER_GOOD F("Tempo BOM")
@@ -371,6 +417,7 @@
 #define TEXT_WEATHER_RAINING F("Chuva forte")
 #define TEXT_WEATHER_HEAVY_RAIN F("Chuva torrencial")
 #define TEXT_WEATHER_TUNDERSTORM F("TEMPESTADE")
+// relay names (MQTT commands)
 #define TEXT_RELAY_LIGHTS F("light")
 #define TEXT_RELAY_HEATER F("heater")
 #define TEXT_RELAY_FILTER F("filter")
@@ -379,7 +426,6 @@
 #define TEXT_RELAY_REPOSITION_PUMP F("repo")
 #define TEXT_RELAY_DRAIN_PUMP F("drain")
 #define TEXT_RELAY_FEED F("feed")
-#define TEXT_UNKNOW F("UNKNOW")
 //
 // EEPROM
 //
@@ -388,316 +434,364 @@
 #define EEPROM_FLAG_TIMERS_ENABLED_BIT 0
 #define EEPROM_FLAG_FEEDER_TIMERS_ENABLED_BIT 1
 #define EEPROM_ALARM_BOUNDS_ADDRESS 2
-#define EEPROM_TIMERS_ADDRESS (EEPROM_ALARM_BOUNDS_ADDRESS + 4 * sizeof(float))
-#define EEPROM_START_CHECK 0x24
+#define EEPROM_FEEDER_TURNS_ADDRESS (EEPROM_ALARM_BOUNDS_ADDRESS + 4 * sizeof(float))
+#define EEPROM_BLOCKED_PUMPS_ADDRESS (EEPROM_FEEDER_TURNS_ADDRESS + 1)
+#define EEPROM_TIMERS_ADDRESS (EEPROM_BLOCKED_PUMPS_ADDRESS + 1)
+#define EEPROM_START_CHECK 0x26                    // change it whenever the EEPROM layout changes
 //
-// status codes (internal)
+// default alarm bounds and timers (used until something is saved on EEPROM)
 //
-#define STATUS_CODE_SHOW_DATETIME 0
-#define STATUS_CODE_SHOW_WATER_TEMPERATURE_01 1
-#define STATUS_CODE_SHOW_WATER_TEMPERATURE_02 2
-#define STATUS_CODE_SHOW_WATER_TEMPERATURE_03 3
-#define STATUS_CODE_SHOW_WATER_PH 4
-#define STATUS_CODE_SHOW_AIR_TEMPERATURE_01 5
-#define STATUS_CODE_SHOW_AIR_TEMPERATURE_02 6
-#define STATUS_CODE_SHOW_WEATHER_FORECAST_LOCAL 7
-#define STATUS_CODE_SHOW_FLAGS 8
-#define STATUS_CODE_EXECUTION_WATER_PARTIAL_CHANGE_ROUTINE 10
-#define STATUS_CODE_MANUAL_CLEANING 11
-#define STATUS_CODE_TURNED_OFF 12
-#define WEATHER_CODE_NO_FORECAST 0
-#define WEATHER_CODE_GOOD 1
-#define WEATHER_CODE_DRY 2
-#define WEATHER_CODE_NO_CHANGES 3
-#define WEATHER_CODE_LIGHT_RAIN 4
-#define WEATHER_CODE_RAINING 5
-#define WEATHER_CODE_HEAVY_RAIN 6
-#define WEATHER_CODE_TUNDERSTORM 7 
-//
-// reference states
-//
-#define STATUS_CYCLE_START STATUS_CODE_SHOW_DATETIME                         // Cycle start
-#define STATUS_CYCLE_END STATUS_CODE_SHOW_FLAGS                              // Cycle end
-#define STATUS_CYCLE_OFF STATUS_CODE_EXECUTION_WATER_PARTIAL_CHANGE_ROUTINE  // first non cycle state
-#define STATUS_INVALID 100                                                   // invalid state
-#define ARDUINOHA_DEBUG DEBUG_MODE
-
 #define DEFAULT_ALARM_BOUND_TEMP_MAX 29.1
 #define DEFAULT_ALARM_BOUND_TEMP_MIN 26.0
 #define DEFAULT_ALARM_BOUND_PH_MAX 8.9
 #define DEFAULT_ALARM_BOUND_PH_MIN 7.5
+// accepted range for the alarm bounds
+#define TEMP_MIN 10
+#define TEMP_MAX 32
+#define PH_MIN 3
+#define PH_MAX 12
 // timers start/end hours
-#define DEFAULT_TIMER_LIGHT_ON 6;
-#define DEFAULT_TIMER_LIGHT_OFF 23;
-#define DEFAULT_TIMER_UV_ON 8;
-#define DEFAULT_TIMER_UV_OFF 15;
-#define DEFAULT_TIMER_FEED_1 7;
-#define DEFAULT_TIMER_FEED_2 12;
-#define DEFAULT_TIMER_FEED_3 18;
-
-//
-// timer
-//
-struct timer{
-   bool enabled = false; 
-   bool active = false;       
-   byte relayIndex = 0x00;      // relay index: [0, RELAY_SIZE - 1]
-   byte turnOnHour = 0x00;      // hh [0 - 23]
-   byte turnOnMinute = 0x00;    // mm [0 - 59]
-   byte turnOffHour = 0x00;     // hh [0 - 23]
-   byte turnOffMinute = 0x00;   // mm [0 - 59]
-};
-//
-// measured value
-//
-struct measure {
-   float value = 0;
-   float average = 0;
-   float max = 0;
-   float min = 100000000000;
-};
-
-#define is_valid_timer(t) ((t.turnOnHour != t.turnOffHour || t.turnOnMinute != t.turnOffMinute))
-
-#if (USE_LCD_DISPLAY == true)
-  //
-  // LCD Display (16 x 2)
-  //
-  // Pin1 --> Gnd
-  // Pin2 --> 5v
-  // Pin3 --> 10k ohm potentiometer middle pin (the other two pins go to 5v and Gnd)
-  // Pin4 --> Arduino Pin12
-  // Pin5 --> Gnd
-  // Pin6 --> Arduino Pin11
-  // Pin7 --> no connection
-  // Pin8 --> no connection
-  // Pin9 --> no connection
-  // Pin10 --> no connection
-  // Pin11 --> Arduino Pin5
-  // Pin12 --> Arduino Pin4
-  // Pin13 --> Arduino Pin3
-  // Pin14 --> Arduino Pin2
-  // Pin15 --> 5v
-  // Pin16 --> Tactile button (other side of tack button goes to Gnd)
-  LiquidCrystal _lcd(LCD_PIN_RS, LCD_PIN_ENABLED, LCD_PIN_D4, LCD_PIN_D5, LCD_PIN_D6, LCD_PIN_D7);
-#endif
-
-#if (USE_RTC_CLOCK == true)
-  //
-  // Real time clock (RTC DS3231)
-  //
-  // Pin1 (SCL) --> Pin20
-  // Pin2 (SDA) --> Pin21
-  // Pin3 (vcc) --> 5v
-  // Pin4 (gnd) --> Gnd
-  RTC_DS3231 _clock;
-#endif
-
-#if (USE_WATER_TEMPERATURE_SENSOR == true)
-  //
-  // Water temperature sensor (DS18B20)
-  //
-  // VCC  --> Arduino 5v, plus a 4.7K resistor going from VCC to Data
-  // Data --> Arduino Pin7
-  // GND  --> Arduino Gnd
-  OneWire oneWire(WATER_TEMPERATURE_SENSOR_DS18B20_PIN);
-  DallasTemperature _sensorWaterTemperature(&oneWire);
-#endif
-
-#if (USE_AIR_TEMPERATURE_SENSOR == true)
-  //
-  // Air temperature sensor (DHT11)
-  //
-  // Pin1 --> 5v and 10k ohm resistor
-  // Pin2 --> Arduino Pin8 and 10k ohm resistor
-  // Pin3 --> no connection
-  // Pin4 --> Gnd
-  DHT _sensorAirTemperature(AIR_TEMPERATURE_SENSOR_DHT11_PIN, DHT11);
-#endif
-
-#if (USE_AIR_PRESSURE_SENSOR == true)
-  //
-  // Air pressure sensor (BMP180)
-  //
-  // Pin1 (SDA) --> Pin20
-  // Pin2 (SCL) --> Pin21
-  // Pin3 (gnd) --> Gnd
-  // Pin4 (vcc) --> 5v
-  Adafruit_BMP085 _sensorAirPresure; // (I2C)
-#endif 
-
-
-#if (USE_WATER_PH_SENSOR == true)
-  //
-  // pH pressure sensor ()
-  //
-#endif
+#define DEFAULT_TIMER_LIGHT_ON 6
+#define DEFAULT_TIMER_LIGHT_OFF 23
+#define DEFAULT_TIMER_UV_ON 8
+#define DEFAULT_TIMER_UV_OFF 15
+#define DEFAULT_TIMER_FEED_1 7
+#define DEFAULT_TIMER_FEED_2 12
+#define DEFAULT_TIMER_FEED_3 18
 
 #if (USE_HOME_ASSISTANT == true)
-  //
-  // Ethernet module (ECN28J60)
-  //
-  // Pin1 (CLK) --> no connection
-  // Pin2 (INT) --> Arduino Nano Pin6 (D3)
-  // Pin3 (WOL) --> no connection
-  // Pin4 (SO) --> Arduino Nano Pin15 (D12)
-  // Pin5 (S1) --> Arduino Nano Pin14 (D11)
-  // Pin6 (SCK) --> Arduino Nano Pin16 (D13)
-  // Pin7 (CS) --> Arduino Nano Pin13 (D10)
-  // Pin8 (RST) --> no connection
-  // Pin9 (VCC) --> 3.3v (Arduino Nano Pin17 - recommend to use a voltage regulator 3.3v: LD11173v3)
-  // Pin10 (GND) --> Gnd (Arduino Nano Pin29)
-  EthernetClient client;
-  //
-  // MQTT strings labels
-  //
-  const char str_device_name[] = "aquarioino"; // MQTT device name
-  const char str_device_version[] =  "1.0.0"; // MQTT device version
-  const char str_device_manufacturer[] =  "Jorge"; // MQTT device manufacturer
-  const char str_icon[] = "mdi:water"; // MQTT default cins
-  const char str_unit_temperature[] = "C"; // MQTT temperature unit
-  const char str_state_sensor_uid[] = "aquarioino_state_sensor";
-  const char str_weather_forecast_sensor_uid[] = "aquarioino_weather_forecast_sensor";
-  const char str_water_temperature_sensor_uid[] = "aquarioino_water_temperature_sensor";
-  const char str_water_ph_sensor_uid[] = "aquarioino_water_ph_sensor";
-  const char str_air_temperature_sensor_uid[] = "aquarioino_air_temperature_sensor";
-  const char str_air_humidity_sensor_uid[] = "aquarioino_air_humidity_sensor";
-  const char str_air_pressure_sensor_uid[] = "aquarioino_air_pressure_sensor";
-  const char str_light_switch_uid[] = "aquarioino_lights";
-  const char str_heater_switch_uid[] = "aquarioino_heater_switch";
-  const char str_cooler_switch_uid[] = "aquarioino_cooler_switch";
-  const char str_uv_filter_switch_uid[] = "aquarioino_uv_filter_switch";
-  const char str_timers_switch_uid[] = "aquarioino_timers_switch";
-  const char str_feeder_timers_switch_uid[] = "aquarioino_feeder_timers_switch";
-  const char str_turn_off_button_uid[] = "aquarioino_turn_off_button";
-  const char str_restart_button_uid[] = "aquarioino_restart_button";
-  const char str_manual_cleaning_button_uid[] = "aquarioino_manual_cleaning_button";
-  const char str_pwc_button_uid[] = "aquarioino_pwc_button";
-  const char str_feed_button_uid[] = "aquarioino_feed_button";
-  const char str_save_button_uid[] = "aquarioino_save_button";
-  const char str_temperature_max_uid[] = "aquarioino_temperature_max";
-  const char str_temperature_min_uid[] = "aquarioino_temperature_min";
-  const char str_ph_max_uid[] = "aquarioino_ph_max";
-  const char str_ph_min_uid[] = "aquarioino_ph_min";
-  const char str_feeder_turns_uid[] = "aquarioino_feeder_turns";
-  const char TEXT_MQTT_NAME_STATE[] = "Tank State";
-  const char TEXT_MQTT_NAME_LIGHT[] = "Tank Light";
-  const char TEXT_MQTT_NAME_HEATER[] = "Tank Heater";
-  const char TEXT_MQTT_NAME_COOLER[] = "Tank Cooler";
-  const char TEXT_MQTT_NAME_TIMERS[] = "Tank Timers";
-  const char TEXT_MQTT_NAME_FEED_TIMERS[] = "Tank Feeder";
-  const char TEXT_MQTT_NAME_WEATHER_FORECAST[] = "Weather Forecast";
-  const char TEXT_MQTT_NAME_UV_FILTER[] = "Tank UV Filter";
-  const char TEXT_MQTT_NAME_TURN_OFF[] = "Tank Turn off";
-  const char TEXT_MQTT_NAME_RESTART[] = "Tank Restart";
-  const char TEXT_MQTT_NAME_MANUAL_CLEANING[] = "Tank Manual Cleaning";
-  const char TEXT_MQTT_NAME_PWC[] = "Tank PWC";
-  const char TEXT_MQTT_NAME_FEED[] = "Tank Feed";
-  const char TEXT_MQTT_NAME_RUNNING[] = "running";
-  const char TEXT_MQTT_NAME_WATER_TEMPERATURE[] = "Tank Water Temperature";
-  const char TEXT_MQTT_NAME_WATER_PH[] = "Tank pH";
-  const char TEXT_MQTT_NAME_AIR_TEMPERATURE[] = "Air Temperature";
-  const char TEXT_MQTT_NAME_AIR_HUMIDITY[] = "Humidity";
-  const char TEXT_MQTT_NAME_AIR_PRESSURE[] = "Atmospheric Pressure";
-  const char TEXT_MQTT_NAME_SAVE[] = "Salve Tank Setup";
-  const char TEXT_MQTT_FEEDER_TURNS[] = "Tank Feeder Turns";
-  #define TEMP_MIN 10
-  #define TEMP_MAX 45
-  #define TEMP_STEP 0.1
-  #define PH_MIN 3
-  #define PH_MAX 12
-  //
-  // Home Assistant (MQTT)
-  //
-  byte _mac[] = {0xF0, 0x24, 0xAF, 0xE6, 0x32, 0xA4};
-  HADevice device(_mac, sizeof(_mac));
-  HAMqtt mqtt(client, device);
-  
-  // MQTT general state sensor
-  HASensor sensorState(str_state_sensor_uid);
-  HASensor sensorWeatherForecast(str_weather_forecast_sensor_uid);
-
-  // MQTT temperature, humidity and pressure sensors
-  HASensorNumber sensorWaterTemp(str_water_temperature_sensor_uid, HASensorNumber::PrecisionP1);
-  HASensorNumber sensorWaterPh(str_water_ph_sensor_uid, HASensorNumber::PrecisionP1);
-  HASensorNumber sensorAirTemp(str_air_temperature_sensor_uid, HASensorNumber::PrecisionP1);
-  HASensorNumber sensorAirHumidity(str_air_humidity_sensor_uid, HASensorNumber::PrecisionP0);
-  HASensorNumber sensorAirPressure(str_air_pressure_sensor_uid, HASensorNumber::PrecisionP0);
-
-  // MQTT light switches
-  HALight chkLightSwitch(str_light_switch_uid);
-  HASwitch chkFilterSwitch(str_uv_filter_switch_uid);
-  HASwitch chkHeaterSwitch(str_heater_switch_uid);
-  HASwitch chkCoolerSwitch(str_cooler_switch_uid);
-  HASwitch chkTimersSwitch(str_timers_switch_uid);
-  HASwitch chkFeederTimersSwitch(str_feeder_timers_switch_uid);
-
-  // MQTT buttons
-  HAButton btnTurnOff(str_turn_off_button_uid);
-  HAButton btnRestart(str_restart_button_uid);
-  HAButton btnManualCleaning(str_manual_cleaning_button_uid);
-  HAButton btnStartPWC(str_pwc_button_uid);
-  HAButton btnFeed(str_feed_button_uid);
-  HAButton btnSave(str_save_button_uid);
-
-  // MQTT parameters
-  HANumber lblTemperatureMax(str_temperature_max_uid, HASensorNumber::PrecisionP1);
-  HANumber lblTemperatureMin(str_temperature_min_uid, HASensorNumber::PrecisionP1);
-  HANumber lblPhMax(str_ph_max_uid, HASensorNumber::PrecisionP1);
-  HANumber lblPhMin(str_ph_min_uid, HASensorNumber::PrecisionP1);
-  HANumber lblFeederTurns(str_feeder_turns_uid, HASensorNumber::PrecisionP0);
-
+  #if (USE_ETHERNET_ENC28J60 == true)
+    #include <EthernetENC.h>
+  #else
+    #include <Ethernet.h>
+  #endif
+  #include <ArduinoHA.h>
 #endif
-
-//
-// Globals: states and measured values
-//
-DateTime _now;
-int _status = STATUS_CYCLE_START;                       // aguarium state code
-bool _isTimersEnabled = USE_STANDALONE_TIMERS;          // enables/disables timers
-bool _isFeedingTimersEnabled = ENABLE_FEEDING_TIMER;    // enables/disables feeding timers
-bool _statusFeeded = false;                             // checks that feed routine was executed (feeding semaphore): prevents feed several times
-bool _waterDrainLevelLow = false;                       // "drain" water level state (see diagram above)
-bool _waterSumpLevelLow = false;                        // "sump" water level state (see diagram above)
-measure _measuredAirTemperature;                        // air temperature (C)
-measure _measuredAirHumidity;                           // air humidity (%)
-measure _measuredAirPressure;                           // atmosferic pressure (mPa)
-measure _measuredAirAltitude;                           // altirude (m)
-measure _measuredAirSealevelPressure;                   // sea level pressure (mPa)  
-measure _measuredWaterTemperature;                      // water temperature (C)
-measure _measuredWaterPh;                               // water pH 
-unsigned long _feederTurns = FEEDER_TURNS;              // number of feeder turns
-bool _blink = false;                                    // builtin led state
-unsigned long _lastAvailabilityTime = millis();
-
-// required for "setAllRelays()" routine
-const unsigned int RELAY_PINS[] = {RELAY_LIGHTS_PIN, RELAY_HEATER_PIN, RELAY_FILTER_UV_PIN, 
-  RELAY_COOLER_FAN_PIN, RELAY_SUMP_PUMP_PIN, RELAY_WATER_REPOSITION_PUMP_PIN, RELAY_DRAIN_PUMP_PIN, RELAY_FEEDER_PIN};
-// relay states cache
-bool RELAY_STATES[RELAY_SIZE];
-// force relay state to ON (turned on by user button)
-bool RELAY_FORCED_TURN_ON[RELAY_SIZE];
-
-// timers
-#if (USE_STANDALONE_TIMERS == true)
-  #define TIMERS_SIZE MAX_NUMBER_OF_TIMERS
-#else
-  // minimum for store default timers (5) on EEPROM
-  #define TIMERS_SIZE 5
-#endif
-timer RELAY_TIMERS[TIMERS_SIZE];
-
-//
-// reference alarm levels/bounds (with default values)
-//
-float _alarmBoundWaterTemperatureMax = DEFAULT_ALARM_BOUND_TEMP_MAX;
-float _alarmBoundWaterTemperatureMin = DEFAULT_ALARM_BOUND_TEMP_MIN;
-float _alarmBoundWaterPhMax = DEFAULT_ALARM_BOUND_PH_MAX;
-float _alarmBoundWaterPhMin = DEFAULT_ALARM_BOUND_PH_MIN;
 
 //--------------------------------------------------------------------------------------------------
 //
-// setup
+// types
+//
+//--------------------------------------------------------------------------------------------------
+
+// relays (same order of RELAY_PINS)
+enum RelayIndex : byte {
+  RELAY_LIGHTS, RELAY_HEATER, RELAY_FILTER_UV, RELAY_COOLER, RELAY_SUMP, RELAY_REPOSITION, RELAY_DRAIN, RELAY_FEEDER
+};
+constexpr byte RELAY_PINS[RELAY_SIZE] = {RELAY_LIGHTS_PIN, RELAY_HEATER_PIN, RELAY_FILTER_UV_PIN, RELAY_COOLER_FAN_PIN,
+  RELAY_SUMP_PUMP_PIN, RELAY_WATER_REPOSITION_PUMP_PIN, RELAY_DRAIN_PUMP_PIN, RELAY_FEEDER_PIN};
+
+// aquarium operation mode
+enum Mode : byte { MODE_RUNNING, MODE_PWC, MODE_MANUAL_CLEANING, MODE_TURNED_OFF };
+
+// partial water change (PWC) steps
+enum PwcStep : byte { PWC_DRAIN, PWC_EMPTY_SUMP, PWC_REFILL };
+
+// user command over a relay: it is kept until the automation (timer, thermostat, etc) changes its own mind
+enum Override : byte { OVERRIDE_NONE, OVERRIDE_ON, OVERRIDE_OFF };
+
+// LCD pages
+enum Page : byte {
+  PAGE_DATETIME, PAGE_WATER_TEMPERATURE_MIN, PAGE_WATER_TEMPERATURE_MAX, PAGE_WATER_TEMPERATURE_AVG, PAGE_WATER_PH,
+  PAGE_AIR_TEMPERATURE, PAGE_AIR_PRESSURE, PAGE_WEATHER_FORECAST, PAGE_FLAGS, PAGE_SIZE
+};
+
+// alarms (in priority order)
+enum Alarm : byte {
+  ALARM_NONE, ALARM_PWC_FAILED, ALARM_PUMP_TIMEOUT, ALARM_LOW_WATER_LEVEL, ALARM_TEMPERATURE_SENSOR,
+  ALARM_HIGH_TEMPERATURE, ALARM_LOW_TEMPERATURE, ALARM_LOW_PH, ALARM_HIGH_PH
+};
+
+enum Weather : byte {
+  WEATHER_NO_FORECAST, WEATHER_GOOD, WEATHER_DRY, WEATHER_NO_CHANGES, WEATHER_LIGHT_RAIN, WEATHER_RAINING,
+  WEATHER_HEAVY_RAIN, WEATHER_THUNDERSTORM
+};
+
+struct timer {
+  bool enabled;
+  bool active;                 // false: free position
+  byte relayIndex;             // relay index: [0, RELAY_SIZE - 1]
+  byte turnOnHour;             // hh [0 - 23]
+  byte turnOnMinute;           // mm [0 - 59]
+  byte turnOffHour;            // hh [0 - 23]
+  byte turnOffMinute;          // mm [0 - 59]
+};
+
+struct measure {
+  float value;
+  float average;
+  float max;
+  float min;
+  bool measured;               // false: never measured
+  bool valid;                  // false: never measured or sensor failure
+  byte failures;               // consecutive reading failures
+};
+
+// periodic task (cooperative multitasking): never use "delay" on the main loop!
+struct Task {
+  unsigned long period;
+  unsigned long last;
+  bool started;
+  bool due() {
+    const unsigned long now = millis();
+    if (started && now - last < period)
+      return false;
+    started = true;
+    last = now;
+    return true;
+  }
+};
+
+// how long a pump was running on the last 24 hours (it does not need a clock)
+#define DAILY_USE_SIZE 25                          // one position for each hour, and the current one
+struct DailyUse {
+  unsigned long hours[DAILY_USE_SIZE];             // in miliseconds
+  byte current;
+  unsigned long hourStart;
+  unsigned long last;
+  void update(bool running) {
+    const unsigned long now = millis();
+    if (running)
+      hours[current] += now - last;
+    last = now;
+    while (now - hourStart >= 3600000UL) {
+      hourStart += 3600000UL;
+      current = (current + 1) % DAILY_USE_SIZE;
+      hours[current] = 0;
+    }
+  }
+  unsigned long total() const {
+    unsigned long sum = 0;
+    for (byte i = 0; i < DAILY_USE_SIZE; i++)
+      sum += hours[i];
+    return sum;
+  }
+  void set(unsigned long value) {
+    memset(hours, 0, sizeof(hours));
+    hours[current] = value;
+  }
+};
+
+// water level sensor (debounced)
+struct WaterLevel {
+  byte pin;
+  bool low;                    // confirmed state
+  bool pending;                // sensor disagrees with the confirmed state...
+  unsigned long since;         // ...since this time
+};
+
+struct Button {
+  byte pin;
+  bool pressed;                // confirmed state
+  bool pending;
+  unsigned long since;
+};
+
+// LCD line: truncates at 16 characters
+class TextLine : public Print {
+  public:
+    char text[17];
+    byte length;
+    void clear() { length = 0; text[0] = '\0'; }
+    size_t write(uint8_t c) override {
+      if (length >= 16)
+        return 0;
+      text[length++] = (char)c;
+      text[length] = '\0';
+      return 1;
+    }
+    using Print::write;
+};
+
+//
+// wiring checks
+//
+constexpr bool isRelayPin(byte pin, byte index = 0) {
+  return index < RELAY_SIZE && (RELAY_PINS[index] == pin || isRelayPin(pin, index + 1));
+}
+#if (USE_RELAYS == true && (USE_RTC_CLOCK == true || USE_AIR_PRESSURE_SENSOR == true))
+  static_assert(!isRelayPin(20) && !isRelayPin(21), "pins 20 and 21 are the I2C bus (clock and barometer): move the relay to another pin!");
+#endif
+#if (USE_RELAYS == true && USE_HOME_ASSISTANT == true)
+  static_assert(!isRelayPin(50) && !isRelayPin(51) && !isRelayPin(52) && !isRelayPin(53) && !isRelayPin(ETHERNETMODULE_PIN_CS),
+    "pins 50 to 53 are the SPI bus (ethernet module): move the relay to another pin!");
+#endif
+static_assert(MAX_NUMBER_OF_TIMERS >= 5 && MAX_NUMBER_OF_TIMERS <= 200, "MAX_NUMBER_OF_TIMERS should be in range 5 to 200");
+
+//--------------------------------------------------------------------------------------------------
+//
+// prototypes
+//
+//--------------------------------------------------------------------------------------------------
+bool isTimeInWindow(unsigned int now, unsigned int on, unsigned int off);
+bool isValidTimer(const timer& t);
+void updateMeasure(measure& state, float value, float lowest, float highest);
+void updateWaterLevel(WaterLevel& level);
+bool isPressed(Button& button);
+void setOverride(byte relay, bool state);
+void clearOverrides();
+void releasePump(byte relay);
+void setMode(Mode mode);
+void restart();
+void startPwc();
+void updatePwc();
+void finishPwc(bool success);
+void feed();
+void runFeeder();
+void runTimers();
+void controlRelays();
+void automaticStates(bool* wanted);
+void applySafetyRules(bool* wanted);
+void writeRelay(byte relay, bool state);
+void updateThermostat();
+Alarm getAlarm();
+Weather getForecast();
+Weather forecastFromTrend(float change, float humidity);
+void updatePressureHistory();
+void setupClock();
+void readClock();
+void readSensors();
+void readWaterTemperature();
+void readButtons();
+void updateDisplay();
+void showPage();
+void loadConfigurations();
+void saveConfigurations();
+void saveBlockedPumps();
+void loadBlockedPumps();
+void setupHeartbeat();
+void checkHeartbeat();
+void recoverFromFreeze();
+void loadDefaultConfigurations();
+void loadDefaultTimers();
+bool loadTimers();
+void saveTimers();
+void cleanTimers();
+bool setTimerEnabled(unsigned int index, bool enabled);
+bool deleteTimer(unsigned int index);
+bool addTimer(byte relay, unsigned int hourOn, unsigned int minuteOn, unsigned int hourOff, unsigned int minuteOff);
+bool updateTimer(unsigned int index, unsigned int hourOn, unsigned int minuteOn, unsigned int hourOff, unsigned int minuteOff);
+const __FlashStringHelper* relayName(byte relay);
+byte relayByName(const char* name);
+const __FlashStringHelper* weatherName(Weather weather);
+bool testComponents();
+#if (USE_HOME_ASSISTANT == true)
+  void setupHomeAssistant();
+  void handleNetwork();
+  void publishStates();
+  void sendStatesMessage();
+  void onConnected();
+  void onMessage(const char* topic, const uint8_t* payload, uint16_t length);
+  void onLightStateCommand(bool state, HALight* sender);
+  void onSwitchCommand(bool state, HASwitch* sender);
+  void onButtonCommand(HAButton* sender);
+  void onNumberChange(HANumeric value, HANumber* sender);
+  bool synchronizeTime(const char* message);
+  bool executeMqttCommand(char* command);
+#endif
+
+//--------------------------------------------------------------------------------------------------
+//
+// globals
+//
+//--------------------------------------------------------------------------------------------------
+#if (USE_LCD_DISPLAY == true)
+  // LCD Display (16 x 2)
+  LiquidCrystal _lcd(LCD_PIN_RS, LCD_PIN_ENABLED, LCD_PIN_D4, LCD_PIN_D5, LCD_PIN_D6, LCD_PIN_D7);
+#endif
+#if (USE_RTC_CLOCK == true)
+  // real time clock (I2C)
+  RTC_DS3231 _clock;
+#endif
+#if (USE_WATER_TEMPERATURE_SENSOR == true)
+  // water temperature (DS18B20)
+  OneWire oneWire(WATER_TEMPERATURE_SENSOR_DS18B20_PIN);
+  DallasTemperature _sensorWaterTemperature(&oneWire);
+#endif
+#if (USE_AIR_TEMPERATURE_SENSOR == true)
+  // air temperature and humidity (DHT11)
+  DHT _sensorAirTemperature(AIR_TEMPERATURE_SENSOR_DHT11_PIN, DHT11);
+#endif
+#if (USE_AIR_PRESSURE_SENSOR == true)
+  // air pressure (BMP180, I2C)
+  Adafruit_BMP085 _sensorAirPressure;
+  bool _hasPressureSensor = false;
+#endif
+
+// operation
+Mode _mode = MODE_RUNNING;
+PwcStep _pwcStep = PWC_DRAIN;
+unsigned long _pwcStepStart = 0;
+bool _pwcFailed = false;                                // last PWC was aborted by a safety limit
+// relays
+bool _relayOn[RELAY_SIZE];                              // current state
+bool _automaticOn[RELAY_SIZE];                          // state wanted by the automation
+Override _overrides[RELAY_SIZE];                        // user commands
+unsigned long _relayOnSince[RELAY_SIZE];
+bool _pumpBlocked[RELAY_SIZE];                          // pump exceeded its maximum time: blocked until "restart" (even after a power loss)
+DailyUse _refillUse;                                    // evaporation refill
+volatile bool _loopAlive = true;                        // main loop is running (see "checkHeartbeat")
+volatile bool _loopFrozen = false;                      // main loop was frozen: pumps and heater were turned off
+bool _tooHot = false;
+// water levels
+WaterLevel _drainLevel = {DRAIN_WATER_LOW_LEVEL_SENSOR_PIN, false, false, 0};
+WaterLevel _sumpLevel = {SUMP_WATER_LOW_LEVEL_SENSOR_PIN, false, false, 0};
+// measured values
+measure _waterTemperature;                              // water temperature (C)
+measure _waterPh;                                       // water pH
+measure _airTemperature;                                // air temperature (C)
+measure _airHumidity;                                   // air humidity (%)
+measure _airPressure;                                   // atmosferic pressure (hPa)
+measure _airAltitude;                                   // altitude (m)
+measure _airSealevelPressure;                           // sea level pressure (hPa)
+// weather station: average pressure of the last 3 hours
+#define PRESSURE_HISTORY_SIZE 7
+float _pressureHistory[PRESSURE_HISTORY_SIZE];
+byte _pressureHistoryCount = 0;
+byte _pressureHistoryNext = 0;
+// clock & timers
+DateTime _now;
+bool _clockFound = false;                               // clock module was found on startup
+bool _clockValid = false;                               // current time is known
+byte _clockFailures = 0;                                // consecutive reading failures
+timer _timers[MAX_NUMBER_OF_TIMERS];
+bool _timersEnabled = USE_STANDALONE_TIMERS;
+bool _feedingTimersEnabled = ENABLE_FEEDING_TIMER;
+byte _hasTimer = 0x00;                                  // relays with an enabled timer (one bit for each relay)
+byte _timerOn = 0x00;                                   // relays that a timer wants turned on (one bit for each relay)
+uint32_t _lastFeedMinute = 0;                           // feeds just once for each feeding timer
+// feeder
+byte _feederTurns = FEEDER_TURNS;
+byte _feederPendingTurns = 0;
+// alarm bounds
+float _temperatureMax = DEFAULT_ALARM_BOUND_TEMP_MAX;
+float _temperatureMin = DEFAULT_ALARM_BOUND_TEMP_MIN;
+float _phMax = DEFAULT_ALARM_BOUND_PH_MAX;
+float _phMin = DEFAULT_ALARM_BOUND_PH_MIN;
+// display
+byte _page = PAGE_DATETIME;
+bool _displayChanged = false;
+TextLine _line1;
+TextLine _line2;
+// tasks
+Task _controlTask = {CONTROL_TIME, 0, false};
+Task _clockTask = {CLOCK_TIME, 0, false};
+Task _sensorsTask = {SENSORS_TIME, 0, false};
+Task _displayTask = {DISPLAY_PAGE_TIME, 0, false};
+Task _pressureTask = {PRESSURE_HISTORY_TIME, 0, false};
+bool _waterTemperatureRequested = false;
+unsigned long _waterTemperatureRequestTime = 0;
+// buttons
+Button _buttonTurnOff = {PUSH_BUTTON_TURN_OFF_PIN, false, false, 0};
+Button _buttonRestart = {PUSH_BUTTON_RESTART_PIN, false, false, 0};
+Button _buttonLights = {PUSH_BUTTON_LIGHTS_PIN, false, false, 0};
+Button _buttonPwc = {PUSH_BUTTON_PWC_ROUTINE_PIN, false, false, 0};
+Button _buttonCleaning = {PUSH_BUTTON_MANUAL_CLEANING_PIN, false, false, 0};
+Button _buttonFeed = {PUSH_BUTTON_FEEDING_PIN, false, false, 0};
+
+//--------------------------------------------------------------------------------------------------
+//
+// main code
 //
 //--------------------------------------------------------------------------------------------------
 
@@ -705,145 +799,27 @@ void setup() {
   //
   // initialization
   //
-  pinMode(LED_BUILTIN, OUTPUT); // blinking led 
-
   #if (DEBUG_MODE == true)
-    // serial output only in debug mode!
-    Serial.begin(9600);    
-    while (!Serial) {
-      // wait for serial port to connect
-      delay(100);
-    }     
+    Serial.begin(115200);
     Serial.println(F("starting..."));
   #endif
 
   #if (USE_RELAYS == true)
-    //
-    // initializes relays
-    //
-    pinMode(RELAY_HEATER_PIN, OUTPUT);
-    pinMode(RELAY_LIGHTS_PIN, OUTPUT);
-    pinMode(RELAY_FILTER_UV_PIN, OUTPUT);
-    pinMode(RELAY_SUMP_PUMP_PIN, OUTPUT);
-    pinMode(RELAY_DRAIN_PUMP_PIN, OUTPUT);
-    pinMode(RELAY_FEEDER_PIN, OUTPUT);
-    pinMode(RELAY_COOLER_FAN_PIN, OUTPUT);
-    pinMode(RELAY_WATER_REPOSITION_PUMP_PIN, OUTPUT);
-
-    // initializes relays states (HIGH = turns off)
-    digitalWrite(RELAY_HEATER_PIN, HIGH);
-    digitalWrite(RELAY_LIGHTS_PIN, HIGH);
-    digitalWrite(RELAY_SUMP_PUMP_PIN, HIGH);
-    digitalWrite(RELAY_FILTER_UV_PIN, HIGH);
-    digitalWrite(RELAY_DRAIN_PUMP_PIN, HIGH);
-    digitalWrite(RELAY_FEEDER_PIN, HIGH);  
-    digitalWrite(RELAY_COOLER_FAN_PIN, HIGH);
-    digitalWrite(RELAY_WATER_REPOSITION_PUMP_PIN, HIGH);  
-  #endif
-
-  #if (USE_LCD_DISPLAY == true)
-    //
-    // intialize LCD 16 x 2
-    //
-    _lcd.begin(16, 2);
-    #if (DEBUG_LCD_ROUTINE == true)
-      #if (DEBUG_MODE == true)
-      Serial.println(F("LCD debug mode!"));
-      #endif
-      // case testing LCD, does not intializes anything more... :)
-      return;
-    #endif
-  #endif
-
-  #if (USE_RTC_CLOCK)
-    //
-    // initialize real time clock (RTC)
-    //  
-    if (! _clock.begin()) {
-      // clock not found!
-      #if (DEBUG_MODE == true)      
-      Serial.println(F("clock RTC DS3231 not found! Stop!"));
-      #endif
-
-      #if (USE_LCD_DISPLAY)
-      _lcd.setCursor(0, 0);
-      _lcd.print(TEXT_CLOCK_NOT_FOUND);
-      #endif
-
-      // Clock NOT FOUND: STOP!
-      while (1);
-    }
-
-    if (_clock.lostPower()) {
-      #if (DEBUG_MODE == true)
-        Serial.println(F("settting clock RTC DS3231 date and time!"));
-      #endif
-
-      // sets sketch compilation date and time
-      _clock.adjust(DateTime(F(__DATE__), F(__TIME__)));  
-    }
-
-    #if (DEBUG_MODE == true)
-      Serial.println(F("clock RTC DS3231: Ok!"));
-    #endif
-
-    #if (DEBUG_RTC_ROUTINE == true)
-      // RTC testing routine
-      #if (DEBUG_MODE == true)
-        Serial.println(F("real time clock debug mode!)");
-      #endif
-
-      _clock.adjust(DateTime(F(__DATE__), F(__TIME__)));
-
-      // case testing RTC, does not intializes anything more...
-      return;
-    #endif
-  #endif
-
-  //
-  // initialize sensors
-  //
-  #if (USE_WATER_TEMPERATURE_SENSOR == true)
-      #if (DEBUG_MODE == true)
-        Serial.println(F("starting water temperature sensor"));
-      #endif
-
-    _sensorWaterTemperature.begin();    
-  #endif
-  
-  #if (USE_AIR_TEMPERATURE_SENSOR == true)
-      #if (DEBUG_MODE == true)
-        Serial.println(F("starting air temperature sensor"));
-      #endif
-
-    _sensorAirTemperature.begin();
-  #endif
-  
-  #if (USE_AIR_PRESSURE_SENSOR == true)
-    if (!_sensorAirPresure.begin()) {
-      // sensor not found
-      #if (DEBUG_MODE == true)
-        Serial.println(F("ERROR: Air pressure sensor BMP180 not found!"));
-      #endif
-    }
-    else {
-      // initialize pressure measurements
-      updateMeasure(_measuredAirPressure, _sensorAirPresure.readPressure());
+    for (byte i = 0; i < RELAY_SIZE; i++) {
+      // relays are active LOW: sets the level BEFORE the pin mode (or all relays blink on startup)
+      digitalWrite(RELAY_PINS[i], HIGH);
+      pinMode(RELAY_PINS[i], OUTPUT);
     }
   #endif
+  if (!isRelayPin(LED_BUILTIN))
+    pinMode(LED_BUILTIN, OUTPUT);
 
   #if (USE_WATER_LEVEL_SENSORS == true)
-    //
-    // water level sensors
-    //
     pinMode(DRAIN_WATER_LOW_LEVEL_SENSOR_PIN, INPUT);
     pinMode(SUMP_WATER_LOW_LEVEL_SENSOR_PIN, INPUT);
   #endif
 
   #if (USE_PUSH_BUTTONS == true)
-    //
-    // push buttons
-    //
     pinMode(PUSH_BUTTON_TURN_OFF_PIN, INPUT_PULLUP);
     pinMode(PUSH_BUTTON_RESTART_PIN, INPUT_PULLUP);
     pinMode(PUSH_BUTTON_LIGHTS_PIN, INPUT_PULLUP);
@@ -851,239 +827,469 @@ void setup() {
     pinMode(PUSH_BUTTON_MANUAL_CLEANING_PIN, INPUT_PULLUP);
     pinMode(PUSH_BUTTON_FEEDING_PIN, INPUT_PULLUP);
   #endif
-  delay(100);
 
-  #if (ENABLE_FEEDING == true && FEEDING_AS_PUSH_BUTTON == false) 
-    //
-    // Initialized stepper motor feeder (not use "push button"-like feeder)
-    //
-    pinMode(STEPPER_MOTOR_STEP_PIN, OUTPUT); 
+  #if (ENABLE_FEEDING == true && FEEDING_AS_PUSH_BUTTON == false)
+    pinMode(STEPPER_MOTOR_STEP_PIN, OUTPUT);
     pinMode(STEPPER_MOTOR_DIRECTION_PIN, OUTPUT);
   #endif
 
-  #if (USE_HOME_ASSISTANT == true)
-    //
-    // MQTT initialization
-    //
-    device.setName(str_device_name);
-    device.setSoftwareVersion(str_device_version);
-    device.setManufacturer(str_device_manufacturer);    
-    device.enableSharedAvailability();
-    device.setAvailability(false);
-    device.enableLastWill();
-    
-
-    mqtt.setDiscoveryPrefix(MQTT_DISCOVERY_TOPIC);
-    mqtt.setDataPrefix(MQTT_STATES_TOPIC);
-    mqtt.onMessage(onMessage);
-    mqtt.onConnected(onConnected);
-
-    sensorWaterTemp.setName(TEXT_MQTT_NAME_WATER_TEMPERATURE);    
-    sensorAirTemp.setName(TEXT_MQTT_NAME_AIR_TEMPERATURE);
-    sensorAirHumidity.setName(TEXT_MQTT_NAME_AIR_HUMIDITY);
-    sensorAirPressure.setName(TEXT_MQTT_NAME_AIR_PRESSURE);
-    
-    sensorState.setName(TEXT_MQTT_NAME_WEATHER_FORECAST);
-
-    chkLightSwitch.setName(TEXT_MQTT_NAME_LIGHT);
-    chkLightSwitch.setRetain(true);
-    chkLightSwitch.onStateCommand(onLightStateCommand);
-
-    chkFilterSwitch.setName(TEXT_MQTT_NAME_UV_FILTER);
-    chkFilterSwitch.setRetain(true);
-    chkFilterSwitch.onCommand(onSwitchCommand);
-
-    chkHeaterSwitch.setName(TEXT_MQTT_NAME_HEATER);
-    chkHeaterSwitch.setRetain(true);
-    chkHeaterSwitch.onCommand(onSwitchCommand);
-
-    chkCoolerSwitch.setName(TEXT_MQTT_NAME_COOLER);
-    chkCoolerSwitch.setRetain(true);
-    chkCoolerSwitch.onCommand(onSwitchCommand);
-
-    chkTimersSwitch.setName(TEXT_MQTT_NAME_TIMERS);
-    chkTimersSwitch.setRetain(true);
-    chkTimersSwitch.onCommand(onSwitchCommand);
-
-    chkFeederTimersSwitch.setName(TEXT_MQTT_NAME_FEED_TIMERS);
-    chkFeederTimersSwitch.setRetain(true);
-    chkFeederTimersSwitch.onCommand(onSwitchCommand);
-    
-    btnTurnOff.setName(TEXT_MQTT_NAME_TURN_OFF);
-    btnTurnOff.onCommand(onButtonCommand);
-
-    btnRestart.setName(TEXT_MQTT_NAME_RESTART);
-    btnRestart.onCommand(onButtonCommand);
-
-    btnManualCleaning.setName(TEXT_MQTT_NAME_MANUAL_CLEANING);
-    btnManualCleaning.onCommand(onButtonCommand);
-
-    btnStartPWC.setName(TEXT_MQTT_NAME_PWC);
-    btnStartPWC.onCommand(onButtonCommand);
-
-    btnFeed.setName(TEXT_MQTT_NAME_FEED);
-    btnFeed.onCommand(onButtonCommand);
-
-    btnSave.setName(TEXT_MQTT_NAME_SAVE);
-    btnFeed.onCommand(onButtonCommand);
-
-    lblTemperatureMax.setMax(TEMP_MAX);
-    lblTemperatureMax.setMin(TEMP_MIN);    
-    lblTemperatureMax.setStep(TEMP_STEP);
-    lblTemperatureMax.onCommand(onNumberChange);
-
-    lblTemperatureMin.setMax(TEMP_MAX);
-    lblTemperatureMin.setMin(TEMP_MIN);    
-    lblTemperatureMin.setStep(TEMP_STEP);
-    lblTemperatureMin.onCommand(onNumberChange);
-    
-    lblPhMax.setMax(PH_MAX);
-    lblPhMax.setMin(PH_MIN);
-    lblPhMax.setStep(TEMP_STEP);
-    lblPhMax.onCommand(onNumberChange);
-        
-    lblPhMin.setMax(PH_MAX);
-    lblPhMin.setMin(PH_MIN);
-    lblPhMin.setStep(TEMP_STEP);
-    lblPhMin.onCommand(onNumberChange);
-
-    lblFeederTurns.setMax(10);
-    lblFeederTurns.setMin(1);
-    lblFeederTurns.setStep(1);
-    lblFeederTurns.onCommand(onNumberChange);
-    
-    // start MQTT
-    mqtt.begin(MQTT_BROKER_ADDRESS, MQTT_BROKER_PORT, MQTT_USERNAME, MQTT_PASSWORD);
+  #if (USE_LCD_DISPLAY == true)
+    _lcd.begin(16, 2);
+    _lcd.print(TEXT_TURN_STARTING);
   #endif
 
-  // loads system configurations
+  #if (USE_RTC_CLOCK == true || USE_AIR_PRESSURE_SENSOR == true)
+    Wire.begin();
+    #if defined(WIRE_HAS_TIMEOUT)
+      // a faulty I2C device should not freeze the pumps control
+      Wire.setWireTimeout(25000, true);
+    #endif
+  #endif
+  setupClock();
+
+  #if (USE_WATER_TEMPERATURE_SENSOR == true)
+    _sensorWaterTemperature.begin();
+    // do not blocks the main loop while measuring (~ 750 ms)
+    _sensorWaterTemperature.setWaitForConversion(false);
+  #endif
+  #if (USE_AIR_TEMPERATURE_SENSOR == true)
+    _sensorAirTemperature.begin();
+  #endif
+  #if (USE_AIR_PRESSURE_SENSOR == true)
+    _hasPressureSensor = _sensorAirPressure.begin();
+    #if (DEBUG_MODE == true)
+      if (!_hasPressureSensor)
+        Serial.println(F("ERROR: air pressure sensor BMP180 not found!"));
+    #endif
+  #endif
   loadConfigurations();
-  
-  //
-  // set defaults
-  //
-  restart();
+  // [IMPORTANT] a power loss does not release a blocked pump: the water level sensor may still be broken
+  loadBlockedPumps();
+  #if (USE_HOME_ASSISTANT == true)
+    setupHomeAssistant();
+  #endif
+  _automaticOn[RELAY_LIGHTS] = true;
+  setupHeartbeat();
 }
-
-
-//--------------------------------------------------------------------------------------------------
-//
-// loop
-//
-//--------------------------------------------------------------------------------------------------
 
 void loop() {
   //
-  // main loop
+  // main loop: each task runs on its own period and none of them waits (cooperative multitasking), so
+  // buttons, water levels and safety limits are always being checked - even during a partial water change
   //
-  digitalWrite(LED_BUILTIN, (_blink ? HIGH: LOW)); // blinking led
-  _blink = !_blink;
-
-  #if (USE_HOME_ASSISTANT)
-    //
-    // keeps MQTT connection alive
-    //
-    Ethernet.maintain();
-    mqtt.loop();
-  #endif
-
-  #if (USE_LCD_DISPLAY)
-    // clears LCD
-    _lcd.clear();
-  #endif
-
-  //
-  // execute testing routines (if required)
-  //
-  if (testComponents())    
-    // test routines was executed! do not continue!!!
+  _loopAlive = true;
+  if (testComponents())
+    // testing routine was executed! do not continue!!!
     return;
-  
-  //
-  // reads sensors data
-  //
-  readData();
 
-  if (_status == STATUS_CODE_TURNED_OFF) {
-    //
-    // turned off: nothing to do!
-    //
-    turnOff();
-    return;
+  if (_clockTask.due()) {
+    readClock();
+    runTimers();
+    if (!isRelayPin(LED_BUILTIN))
+      digitalWrite(LED_BUILTIN, !digitalRead(LED_BUILTIN));
   }
 
-  #if (USE_LCD_DISPLAY == true)  
-    // sets 1st LCD line: mensages
-    _lcd.setCursor(0, 0);
+  if (_sensorsTask.due())
+    readSensors();
+  readWaterTemperature();
+  if (_airPressure.valid && _pressureTask.due())
+    updatePressureHistory();
+
+  readButtons();
+  runFeeder();
+
+  if (_controlTask.due()) {
+    #if (USE_WATER_LEVEL_SENSORS == true)
+      updateWaterLevel(_drainLevel);
+      updateWaterLevel(_sumpLevel);
+    #endif
+    updateThermostat();
+    updatePwc();
+    controlRelays();
+  }
+
+  if (_displayChanged)
+    updateDisplay();
+  else if (_displayTask.due()) {
+    _page = (_page + 1) % PAGE_SIZE;
+    updateDisplay();
+  }
+
+  #if (USE_HOME_ASSISTANT == true)
+    handleNetwork();
   #endif
+}
+
+//--------------------------------------------------------------------------------------------------
+//
+// operation modes
+//
+//--------------------------------------------------------------------------------------------------
+
+void setMode(Mode mode) {
   //
-  // shows rotating messages on LCD display / serial
-  //    
-  switch (_status) {
-    case STATUS_CODE_SHOW_AIR_TEMPERATURE_01:
-      showAirTemperature1();
-      break;
-    case STATUS_CODE_SHOW_AIR_TEMPERATURE_02:
-      showAirTemperature2();
-      break;
-    case STATUS_CODE_SHOW_WEATHER_FORECAST_LOCAL:
-      showLocalWeatherForecast();
-      break;  
-    case STATUS_CODE_SHOW_WATER_TEMPERATURE_01:
-      showWaterTemperature(1);
-      break;
-    case STATUS_CODE_SHOW_WATER_TEMPERATURE_02:
-      showWaterTemperature(2);
-      break;
-    case STATUS_CODE_SHOW_WATER_TEMPERATURE_03:
-      showWaterTemperature(3);
-      break;
-    case STATUS_CODE_SHOW_WATER_PH:
-      showWaterPh();
-      break;
-    case STATUS_CODE_SHOW_FLAGS:
-      showSystemFlags();
-      break;    
-    case STATUS_CODE_MANUAL_CLEANING:
-      runManualCleaning();
-      break;
-    case STATUS_CODE_EXECUTION_WATER_PARTIAL_CHANGE_ROUTINE:
-      runWaterParcialChangeRoutine();
-      break;    
-    case STATUS_CODE_TURNED_OFF:
+  // changes the operation mode (user commands over the relays are discarded)
+  //
+  clearOverrides();
+  _displayChanged = true;
+  if (_mode == mode)
+    return;
+  _mode = mode;
+
+  #if (DEBUG_MODE == true)
+    Serial.print(F("mode: "));
+    Serial.println(mode);
+  #endif
+}
+
+void restart() {
+  //
+  // back to normal operation: acknowledges all failures
+  //
+  for (byte i = 0; i < RELAY_SIZE; i++)
+    if (_pumpBlocked[i])
+      releasePump(i);
+  _pwcFailed = false;
+  _automaticOn[RELAY_LIGHTS] = true;
+  _page = PAGE_DATETIME;
+  setMode(MODE_RUNNING);
+}
+
+void startPwc() {
+  //
+  // starts the automated partial water change (PWC)
+  //
+  #if (USE_RELAYS == true && USE_WATER_LEVEL_SENSORS == true)
+    if (_mode == MODE_PWC)
       return;
-    default:
-      // shows date and time
-      showDateTime();
+    // the levels are only confirmed some time after a power on: also reads the sensors right now
+    const bool drainLow = _drainLevel.low || digitalRead(DRAIN_WATER_LOW_LEVEL_SENSOR_PIN) == LOW;
+    const bool sumpLow = _sumpLevel.low || digitalRead(SUMP_WATER_LOW_LEVEL_SENSOR_PIN) == LOW;
+    if (drainLow || sumpLow || _pumpBlocked[RELAY_DRAIN] || _pumpBlocked[RELAY_REPOSITION]) {
+      // [IMPORTANT] a broken sensor also reports "low": the PWC would skip the drain and refill a full aquarium.
+      // A blocked pump must be acknowledged before ("restart")
+      _pwcFailed = true;
+      _displayChanged = true;
+      return;
+    }
+    restart();
+    _pwcStep = PWC_DRAIN;
+    _pwcStepStart = millis();
+    setMode(MODE_PWC);
+  #endif
+}
+
+void finishPwc(bool success) {
+  //
+  // ends the PWC: on failures, the pump that exceeded its time limit keeps blocked until "restart"
+  //
+  _pwcFailed = !success;
+  setMode(MODE_RUNNING);
+}
+
+void updatePwc() {
+  //
+  // automated partial water change (PWC):
+  //
+  //   1) drain: removes dirt water from the aquarium until the "drain" sensor is low
+  //   2) empty sump: moves the sump water to the aquarium until the "sump" sensor is low
+  //   3) refill: adds fresh water to the aquarium. When it is full, it overflows into the sump and the
+  //      "sump" sensor closes again: original water level restored!
+  //
+  if (_mode != MODE_PWC)
+    return;
+
+  if (_pumpBlocked[RELAY_DRAIN] || _pumpBlocked[RELAY_REPOSITION]) {
+    finishPwc(false);
+    return;
+  }
+
+  const PwcStep step = _pwcStep;
+  switch (step) {
+    case PWC_DRAIN:
+      if (_drainLevel.low)
+        _pwcStep = PWC_EMPTY_SUMP;
+      break;
+    case PWC_EMPTY_SUMP:
+      if (_sumpLevel.low)
+        _pwcStep = PWC_REFILL;
+      else if (millis() - _pwcStepStart > PWC_SUMP_MAX_TIME)
+        // the aquarium is already overflowing into the sump: there is nothing to refill (otherwise, the sump
+        // pump or the sensor is broken)
+        finishPwc(!_drainLevel.low);
+      break;
+    case PWC_REFILL:
+      if (!_sumpLevel.low)
+        finishPwc(true);
       break;
   }
-  
 
-  #if (USE_LCD_DISPLAY == true)  
-    // sets 2nd LCD line: alarms!
-    _lcd.setCursor(0, 1);
+  if (_pwcStep != step) {
+    _pwcStepStart = millis();
+    _displayChanged = true;
+  }
+}
+
+//--------------------------------------------------------------------------------------------------
+//
+// relays
+//
+//--------------------------------------------------------------------------------------------------
+
+void setOverride(byte relay, bool state) {
+  //
+  // user command over a relay (button or home assistant)
+  //
+  if (relay >= RELAY_SIZE)
+    return;
+
+  #if (ENABLE_FEEDING == true)
+    if (relay == RELAY_FEEDER) {
+      // "feeder" relay works different on ENABLE_FEEDING mode
+      if (state)
+        feed();
+      return;
+    }
   #endif
 
-  #if (ENABLE_SENSOR_ALARMS == true)
-    showAlarms();
-  #endif
-  
-  // handles actions (5 seconds)
-  for (int i = 0; i <= 10 && !readButtons(); i++) {
-    
-    #if (USE_STANDALONE_TIMERS == true)
-      runTimers();
-    #endif
+  if (_mode != MODE_RUNNING && relay != RELAY_LIGHTS)
+    // PWC, manual cleaning or turned off: only the lights can be changed
+    return;
 
-    #if (ENABLE_SENSOR_ALARMS == true)
-      handleAlarms();
-    #endif
+  if (state && _pumpBlocked[relay]) {
+    // user is aware: gives one more chance for a blocked pump
+    releasePump(relay);
+  }
+  _overrides[relay] = (state ? OVERRIDE_ON : OVERRIDE_OFF);
+}
 
-    delay(500);
+void releasePump(byte relay) {
+  //
+  // releases a blocked pump, that also gets a new daily limit
+  //
+  _pumpBlocked[relay] = false;
+  if (relay == RELAY_REPOSITION)
+    _refillUse.set(0);
+  saveBlockedPumps();
+}
+
+void clearOverrides() {
+  for (byte i = 0; i < RELAY_SIZE; i++)
+    _overrides[i] = OVERRIDE_NONE;
+}
+
+void controlRelays() {
+  //
+  // relays states: automation < user < safety rules
+  //
+  bool wanted[RELAY_SIZE];
+  if (_loopFrozen)
+    recoverFromFreeze();
+  _refillUse.update(_relayOn[RELAY_REPOSITION] && _mode != MODE_PWC);
+  automaticStates(wanted);
+
+  for (byte i = 0; i < RELAY_SIZE; i++) {
+    if (wanted[i] != _automaticOn[i]) {
+      // the automation has changed its mind: user command is over
+      _automaticOn[i] = wanted[i];
+      _overrides[i] = OVERRIDE_NONE;
+    }
+    if (_overrides[i] != OVERRIDE_NONE)
+      wanted[i] = (_overrides[i] == OVERRIDE_ON);
   }
 
-  // increments states
-  nextAquariumState();
+  applySafetyRules(wanted);
+
+  for (byte i = 0; i < RELAY_SIZE; i++)
+    writeRelay(i, wanted[i]);
+}
+
+void automaticStates(bool* wanted) {
+  //
+  // relays states according to timers, thermostat, water levels and PWC
+  //
+  for (byte i = 0; i < RELAY_SIZE; i++)
+    wanted[i] = false;
+
+  if (_mode != MODE_RUNNING) {
+    // everything is off, but the lights
+    wanted[RELAY_LIGHTS] = true;
+    if (_mode == MODE_PWC) {
+      wanted[RELAY_DRAIN] = (_pwcStep == PWC_DRAIN);
+      wanted[RELAY_SUMP] = (_pwcStep == PWC_EMPTY_SUMP);
+      wanted[RELAY_REPOSITION] = (_pwcStep == PWC_REFILL);
+    }
+    return;
+  }
+
+  // default: just what the timers say
+  for (byte i = 0; i < RELAY_SIZE; i++)
+    wanted[i] = bitRead(_timerOn, i);
+
+  // without timers: lights keep as they are and sump pump is always on
+  if (!bitRead(_hasTimer, RELAY_LIGHTS))
+    wanted[RELAY_LIGHTS] = _automaticOn[RELAY_LIGHTS];
+  if (!bitRead(_hasTimer, RELAY_SUMP))
+    wanted[RELAY_SUMP] = true;
+  // heater is on unless it is too hot (a timer restricts its working hours)
+  wanted[RELAY_HEATER] = !_tooHot && (wanted[RELAY_HEATER] || !bitRead(_hasTimer, RELAY_HEATER));
+  wanted[RELAY_COOLER] |= _tooHot;
+  // compensates evaporation losses
+  wanted[RELAY_REPOSITION] |= _sumpLevel.low;
+}
+
+void applySafetyRules(bool* wanted) {
+  //
+  // these rules are never overridden, neither by timers nor by the user!
+  //
+  #if (USE_WATER_TEMPERATURE_SENSOR == true)
+    if (_tooHot || !_waterTemperature.valid)
+      // sensor failure: do not cook the fishes!
+      wanted[RELAY_HEATER] = false;
+  #endif
+
+  if (_sumpLevel.low) {
+    // sump pump (and heater) should not run without water
+    wanted[RELAY_SUMP] = false;
+    wanted[RELAY_HEATER] = false;
+  }
+  if (_drainLevel.low) {
+    wanted[RELAY_DRAIN] = false;
+    // the user command is done: do not drain again after the refill
+    _overrides[RELAY_DRAIN] = OVERRIDE_NONE;
+  }
+
+  // pumps that may flood the house: limited by time
+  const byte pumps[] = {RELAY_REPOSITION, RELAY_DRAIN};
+  for (byte i = 0; i < 2; i++) {
+    const byte pump = pumps[i];
+    unsigned long limit = PWC_DRAIN_MAX_TIME;
+    if (pump == RELAY_REPOSITION)
+      limit = (_mode == MODE_PWC ? PWC_REFILL_MAX_TIME : WATER_REPOSITION_MAX_TIME);
+
+    const bool timeout = (_relayOn[pump] && millis() - _relayOnSince[pump] > limit);
+    // an oscillating sensor (or a leak) never reaches the limit above
+    const bool dailyTimeout = (pump == RELAY_REPOSITION && _mode != MODE_PWC && _refillUse.total() >= WATER_REPOSITION_DAILY_MAX_TIME);
+    if (wanted[pump] && (timeout || dailyTimeout)) {
+      _pumpBlocked[pump] = true;
+      saveBlockedPumps();
+      _overrides[pump] = OVERRIDE_NONE;
+      _displayChanged = true;
+    }
+    if (_pumpBlocked[pump])
+      wanted[pump] = false;
+  }
+}
+
+//
+// main loop heartbeat
+//
+// The ethernet library waits forever if the module fails in the middle of a transmission, and nothing else would
+// turn off a pump. This check runs on a timer interruption (each ~1 ms), so it works even with a frozen main loop
+//
+void setupHeartbeat() {
+  #if defined(__AVR__) && (USE_RELAYS == true)
+    // shares the timer 0 with "millis": only enables one more interruption
+    TIMSK0 |= _BV(OCIE0B);
+  #endif
+}
+
+#if defined(__AVR__) && (USE_RELAYS == true)
+  ISR(TIMER0_COMPB_vect) {
+    checkHeartbeat();
+  }
+#endif
+
+void checkHeartbeat() {
+  static unsigned int stalledTime = 0;
+  if (_loopAlive) {
+    _loopAlive = false;
+    stalledTime = 0;
+    return;
+  }
+  if (stalledTime < LOOP_FROZEN_TIME) {
+    stalledTime++;
+    return;
+  }
+  if (_loopFrozen)
+    return;
+  _loopFrozen = true;
+  #if (USE_RELAYS == true)
+    digitalWrite(RELAY_PINS[RELAY_DRAIN], HIGH);
+    digitalWrite(RELAY_PINS[RELAY_REPOSITION], HIGH);
+    digitalWrite(RELAY_PINS[RELAY_HEATER], HIGH);
+  #endif
+}
+
+void recoverFromFreeze() {
+  //
+  // main loop is back: the pumps that were running keep blocked until "restart"
+  //
+  const byte pumps[] = {RELAY_REPOSITION, RELAY_DRAIN};
+  for (byte i = 0; i < 2; i++) {
+    if (_relayOn[pumps[i]])
+      _pumpBlocked[pumps[i]] = true;
+    _relayOn[pumps[i]] = false;
+  }
+  _relayOn[RELAY_HEATER] = false;
+  saveBlockedPumps();
+  _loopFrozen = false;
+  _displayChanged = true;
+}
+
+void writeRelay(byte relay, bool state) {
+  //
+  // [IMPORTANT] relays are active LOW!
+  //
+  #if (USE_RELAYS == true)
+    if (_relayOn[relay] == state)
+      return;
+    _relayOn[relay] = state;
+    if (state)
+      _relayOnSince[relay] = millis();
+    digitalWrite(RELAY_PINS[relay], (state ? LOW : HIGH));
+
+    #if (DEBUG_MODE == true)
+      Serial.print(F(" - relay "));
+      Serial.print(relayName(relay));
+      Serial.println(state ? F(": on") : F(": off"));
+    #endif
+  #endif
+}
+
+const __FlashStringHelper* relayName(byte relay) {
+  switch (relay) {
+    case RELAY_LIGHTS: return TEXT_RELAY_LIGHTS;
+    case RELAY_HEATER: return TEXT_RELAY_HEATER;
+    case RELAY_FILTER_UV: return TEXT_RELAY_FILTER;
+    case RELAY_COOLER: return TEXT_RELAY_COOLER;
+    case RELAY_SUMP: return TEXT_RELAY_SUMP_PUMP;
+    case RELAY_REPOSITION: return TEXT_RELAY_REPOSITION_PUMP;
+    case RELAY_DRAIN: return TEXT_RELAY_DRAIN_PUMP;
+    default: return TEXT_RELAY_FEED;
+  }
+}
+
+byte relayByName(const char* name) {
+  //
+  // returns RELAY_SIZE if not found
+  //
+  byte relay = 0;
+  while (relay < RELAY_SIZE && strcmp_P(name, reinterpret_cast<const char*>(relayName(relay))) != 0)
+    relay++;
+  return relay;
+}
+
+void updateThermostat() {
+  //
+  // the cooler turns on (and the heater turns off) above the maximum temperature
+  //
+  if (!_waterTemperature.valid)
+    _tooHot = false;
+  else if (_waterTemperature.value > _temperatureMax)
+    _tooHot = true;
+  else if (_waterTemperature.value < _temperatureMax - TEMPERATURE_HYSTERESIS)
+    _tooHot = false;
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -1092,852 +1298,295 @@ void loop() {
 //
 //--------------------------------------------------------------------------------------------------
 
-void feed() {  
+void feed() {
   //
-  // Feeding procedure
+  // feeds the fishes: see "runFeeder"
   //
-  #if (USE_RELAYS == true && ENABLE_FEEDING == true)  
+  #if (ENABLE_FEEDING == true)
+    if (_feederPendingTurns == 0)
+      _feederPendingTurns = (FEEDING_AS_PUSH_BUTTON ? 1 : _feederTurns);
+  #endif
+}
+
+void runFeeder() {
+  //
+  // executes one feeder turn for each main loop
+  //
+  #if (ENABLE_FEEDING == true)
+    if (_feederPendingTurns == 0)
+      return;
+    _feederPendingTurns--;
 
     #if (FEEDING_AS_PUSH_BUTTON == true)
       //
-      // this configuration assumes to control an external feeder (Boyu - that I already have!), 
-      // connect the "feed" push button (both terminals) of the external feeder to the 
-      // "normally open" pins of the relay RELAY_FEEDER_PIN. Therefore, the relay can 
-      // simulate an user button press (still working independently).
+      // external feeder: the relay simulates an user pressing the "feed" button. This short wait is
+      // intentional: the feeder expects a well defined pulse
       //
-
-      // ensures that relay have the transition states: off -> on -> off
-      // when relay is on: hort circuit the Boyu feeder push button, simulating user pressing!
-      // REMARK: set pin=LOW to turn on relay 
-      digitalWrite(RELAY_FEEDER_PIN, HIGH);
-      delay(100);
-            
-      digitalWrite(RELAY_FEEDER_PIN, LOW);
-      delay(300);
-
-      digitalWrite(RELAY_FEEDER_PIN, HIGH);
-      delay(300);    
-
+      #if (USE_RELAYS == true)
+        digitalWrite(RELAY_FEEDER_PIN, LOW);
+        delay(FEEDER_PUSH_TIME);
+        digitalWrite(RELAY_FEEDER_PIN, HIGH);
+      #endif
     #else
-      //
-      // TODO: Uses a step motor as feeder (new feature)
-      //
-      digitalWrite(STEPPER_MOTOR_DIRECTION_PIN, HIGH); 
-
-      for (unsigned int i = 0 ; i < _feederTurns; i++){
-        for(unsigned int j = 0 ; j < FEEDER_STEPPER_MOTOR_PULSER_PER_TURN; j++){ 
-          // by changing this time delay between the steps we can change the rotation speed
-          digitalWrite(STEPPER_MOTOR_STEP_PIN, HIGH); 
-          delayMicroseconds(STEPPER_MOTOR_DELAY);
-          digitalWrite(STEPPER_MOTOR_STEP_PIN, LOW); 
-          delayMicroseconds(STEPPER_MOTOR_DELAY); 
-        }
+      // stepper motor feeder
+      digitalWrite(STEPPER_MOTOR_DIRECTION_PIN, HIGH);
+      for (unsigned int i = 0; i < FEEDER_STEPPER_MOTOR_PULSER_PER_TURN; i++) {
+        // by changing this time delay between the steps we can change the rotation speed
+        digitalWrite(STEPPER_MOTOR_STEP_PIN, HIGH);
+        delayMicroseconds(STEPPER_MOTOR_DELAY);
+        digitalWrite(STEPPER_MOTOR_STEP_PIN, LOW);
+        delayMicroseconds(STEPPER_MOTOR_DELAY);
+      }
     #endif
-
   #endif
 }
 
 //--------------------------------------------------------------------------------------------------
 //
-// Auxiliar functions
+// sensors & buttons
 //
 //--------------------------------------------------------------------------------------------------
 
-void updateMeasure(measure& state, const float& value) {
+void updateMeasure(measure& state, float value, float lowest, float highest) {
   //
-  // updates new value at measure struct
+  // stores a new measured value. Values out of the range [lowest, highest] are reading failures: they are
+  // ignored, but 3 failures in a row invalidates the measure
   //
+  if (isnan(value) || value < lowest || value > highest) {
+    if (state.failures < 3 && ++state.failures == 3)
+      state.valid = false;
+    return;
+  }
+  state.failures = 0;
 
-  // updates value
-  state.value = value;
-
-  // exponential weighted mean avarage (EWMA) values
-  if (state.average == 0)
-      state.average = state.value;
-  state.average = (1 - LAMBDA_EWMA) * value + LAMBDA_EWMA * state.average; 
-  
-  // maximum
-  if (value > state.max) 
+  if (!state.measured) {
+    // first value
+    state.measured = true;
+    state.average = value;
     state.max = value;
-
-  // minimum
-  if (value < state.min) 
+    state.min = value;
+  }
+  state.valid = true;
+  state.value = value;
+  // exponential weighted mean avarage (EWMA)
+  state.average = (1 - LAMBDA_EWMA) * value + LAMBDA_EWMA * state.average;
+  if (value > state.max)
+    state.max = value;
+  if (value < state.min)
     state.min = value;
 }
 
-void setRelay(unsigned int relayPin, const bool& state, 
-  const bool& useIndex = false, const bool& force = false) {
+void updateWaterLevel(WaterLevel& level) {
   //
-  // sets relay state by relay pin number (useIndex = false): 
-  // set "true" to activates the relay, "false" to deactivates it.
+  // reads a water level sensor (opened / LOW = low water level): a new state should be stable for some time
   //
-  // alternativelly, set relay state by its index ([0-7]) (useIndex = true)
-  //
-  #if (USE_RELAYS == true)
-
-    // gets relay index by pin number
-    unsigned int index = (useIndex ? relayPin : getRelayIndexByPin(relayPin));
-  
-    // ensure valid relay pin number
-    if (index >= RELAY_SIZE){
-      // invalid relay pin! 
-      #if (DEBUG_MODE == true) 
-        Serial.print(F("Warning: invalid relay pin: "));
-        Serial.println(relayPin);    
-      #endif
-      return;
-    }
-  
-    if (useIndex)
-      // gets relay pin from relay index
-      relayPin = RELAY_PINS[index];
-
-    //
-    // at this point:
-    //   relayPin = relay pin number
-    //   index = relay index at RELAY_PIN vector
-    // as it should be!
-    //
-    
-    #if (ENABLE_FEEDING == true)
-      //
-      // "feeder" relay works different in "ENABLE_FEEDING" mode!
-      //      
-      if (relayPin == RELAY_FEEDER_PIN) {        
-        // default states
-        RELAY_STATES[index] = false;
-        RELAY_FORCED_TURN_ON[index] = false;        
-        if (state)
-          feed();
-        return;
-      }
-    #endif
-
-    if (force) {
-      // sets "forced" state: on/off
-      RELAY_FORCED_TURN_ON[index] = state;
-    }
-    else if (!state && RELAY_FORCED_TURN_ON[index]){
-      // if "forced turned on": do not turn off!
-      return;
-    }
-
-    if (RELAY_STATES[index] == state)
-      // nothing to do!
-      return;
-
-    //
-    // [IMPORTANT] relays are active LOW!
-    //
-    digitalWrite(relayPin, (state ? LOW : HIGH));
-    
-    // keeps relay state on cache
-    RELAY_STATES[index] = state;
-
-    #if (DEBUG_MODE == true) 
-      Serial.print(F(" - relay "));
-      Serial.print(index + 1);
-      Serial.print(F(" (pin "));
-      Serial.print(relayPin);
-      Serial.print(F("): "));
-      Serial.println(state ? F("on") : F("off"));    
-    #endif
-    
-    #if (USE_HOME_ASSISTANT == true) 
-      //
-      // updates states on home assistant MQTT switches
-      //
-      switch (relayPin) {
-        case RELAY_LIGHTS_PIN:
-          chkLightSwitch.setState(state);
-          break;
-        case RELAY_HEATER_PIN:
-          chkHeaterSwitch.setState(state);
-          break;
-        case RELAY_COOLER_FAN_PIN:
-          chkCoolerSwitch.setState(state);
-          break;
-        case RELAY_FILTER_UV_PIN:
-          chkFilterSwitch.setState(state);
-          break;
-      }
-    #endif
-  #endif
-}
-
-bool setAquariumState(unsigned int state) {
-  //
-  //
-  //
-  if (_status == state)
-    // nothing to do!
-    return false;
-
-  if (state < STATUS_CYCLE_START || state > STATUS_CODE_TURNED_OFF)
-    // invalid state
-    return false;
-
-  // stores state
-  _status = state;
-
-  // removes forced turn on at manual cleaning, pwc or turn off
-  if (state == STATUS_CODE_MANUAL_CLEANING 
-    || state == STATUS_CODE_EXECUTION_WATER_PARTIAL_CHANGE_ROUTINE 
-    || state == STATUS_CODE_TURNED_OFF) {
-    for(unsigned int i = 0; i < RELAY_SIZE; i++)
-        RELAY_FORCED_TURN_ON[i] = false;
+  const bool low = (digitalRead(level.pin) == LOW);
+  if (low == level.low) {
+    level.pending = false;
+    return;
   }
-  
-  #if (DEBUG_MODE == true) 
-    //
-    // prints current state at serial
-    //
-    switch (state) {
-      case STATUS_CODE_TURNED_OFF:
-        Serial.println(F("STATUS: Aquarium turned off"));
-        break;
-      case STATUS_CODE_EXECUTION_WATER_PARTIAL_CHANGE_ROUTINE:
-        Serial.println(F("STATUS: Water Partial Change"));
-        break;
-      case STATUS_CODE_MANUAL_CLEANING:
-        Serial.println(F("STATUS: Manual Cleaning"));
-        break;
-      default:
-        Serial.println(F("STATUS: Running"));
-        break;
-    }
-  #endif  
-
-  #if (USE_HOME_ASSISTANT == true) 
-    //
-    // updates MQTT state sensor
-    //
-    switch (state) {
-      case STATUS_CODE_TURNED_OFF:
-        // turned off status
-        sensorState.setValue(TEXT_MQTT_NAME_TURN_OFF);
-        break;
-      case STATUS_CODE_EXECUTION_WATER_PARTIAL_CHANGE_ROUTINE:
-        // PWC status
-        sensorState.setValue(TEXT_MQTT_NAME_PWC);
-        break;
-      case STATUS_CODE_MANUAL_CLEANING:
-        // manual cleaning status
-        sensorState.setValue(TEXT_MQTT_NAME_MANUAL_CLEANING);
-        break;
-      default:
-        // otherwise, status "running"
-        sensorState.setValue(TEXT_MQTT_NAME_RUNNING);
-        break;
-    }
-  #endif  
-
-  return true;
-}
-
-
-void nextAquariumState(){
-  //
-  // increments states (not for unusual ones: off/cleaning/PWC)
-  //  
-  if (_status < STATUS_CYCLE_OFF) {
-    // increment state
-    _status++;
-
-    // circular state transition
-    if (_status > STATUS_CYCLE_END)
-      _status = STATUS_CYCLE_START;
+  if (!level.pending) {
+    level.pending = true;
+    level.since = millis();
+    return;
+  }
+  if (millis() - level.since >= (low ? WATER_SENSOR_LOW_LEVEL_TIME : WATER_SENSOR_HIGH_LEVEL_TIME)) {
+    level.low = low;
+    level.pending = false;
+    _displayChanged = true;
   }
 }
 
-void setAllRelays(const bool& state, const unsigned int& exception = RELAY_SIZE, const bool& force = false) {
+void readSensors() {
   //
-  // sets all relays at specified state (with an inverted exception, if required)
-  //
-  // parmeters:
-  //   state        new relay states
-  //   exception    [optional] the specified relay pin will have inverted state
-  //   force        [optional] ativate the relay "forced" state: 
-  //                           - state=true, force=true => relay is turned on and only can be turned off with the combination below   
-  //                           - state=false, force=true => relay is turned off (even with a previous forced turn on)
-  //                           - state=true, force=false => relay is turned on
-  //                           - state=false, force=false => relay is turned off CASE "forced turn on" state is not set, otherwise, do nothing.
-  //
-  for (unsigned int index = 0; index < RELAY_SIZE; index++) {
-    
-    #if (ENABLE_FEEDING == true)
-      // on "ENABLE_FEEDING" mode, the feeding relay cannot be turned on/off
-      if (RELAY_PINS[index] == RELAY_FEEDER_PIN)
-        continue;      
-    #endif
-
-    if (exception < RELAY_SIZE && index == exception)
-      setRelay(index, !state, true, force);
-    else
-      setRelay(index, state, true, force);
-  }
-}
-
-unsigned int getRelayIndexByPin(const unsigned int& relayPin){
-  //
-  // gets relay index (at RELAY_PINS vector) by specified relay pin number
-  //
-  #if (USE_RELAYS == true)
-  for (unsigned int index = 0; index < RELAY_SIZE; index++)
-    if (RELAY_PINS[index] == relayPin)
-      return index;
-  #endif
-
-  // not found!
-  return RELAY_SIZE;
-}
-
-String getRelayNameByPin(const unsigned int& relayPin){
-  //
-  // gets relay encoded string name by specified relay pin number
-  //
-  switch (relayPin) {
-
-    case RELAY_LIGHTS_PIN:
-      return String(TEXT_RELAY_LIGHTS);
-
-    case RELAY_HEATER_PIN:
-      return String(TEXT_RELAY_HEATER);
-
-    case RELAY_COOLER_FAN_PIN:
-      return String(TEXT_RELAY_COOLER);
-
-    case RELAY_FILTER_UV_PIN:
-      return String(TEXT_RELAY_FILTER);
-    
-    case RELAY_SUMP_PUMP_PIN:
-      return String(TEXT_RELAY_SUMP_PUMP);
-
-    case RELAY_DRAIN_PUMP_PIN:
-      return String(TEXT_RELAY_DRAIN_PUMP);
-
-    case RELAY_WATER_REPOSITION_PUMP_PIN:
-      return String(TEXT_RELAY_REPOSITION_PUMP);
-
-    case RELAY_FEEDER_PIN:
-      return String(TEXT_RELAY_FEED);    
-  }  
-
-  // not found!
-  return String(TEXT_UNKNOW);
-}
-
-unsigned int getRelayPinByName(const String& relayName) {
-  //
-  // gets relay pin number by specified encoded string name
-  //
-  if (relayName.endsWith(TEXT_RELAY_LIGHTS))
-      return RELAY_LIGHTS_PIN;
-
-  if (relayName.endsWith(TEXT_RELAY_HEATER))
-      return RELAY_HEATER_PIN;
-
-  if (relayName.endsWith(TEXT_RELAY_COOLER))
-      return RELAY_COOLER_FAN_PIN;
-
-  if (relayName.endsWith(TEXT_RELAY_FILTER))
-      return RELAY_FILTER_UV_PIN;
-
-  if (relayName.endsWith(TEXT_RELAY_SUMP_PUMP))
-      return RELAY_SUMP_PUMP_PIN;
-
-  if (relayName.endsWith(TEXT_RELAY_DRAIN_PUMP))
-      return RELAY_DRAIN_PUMP_PIN;
-
-  if (relayName.endsWith(TEXT_RELAY_REPOSITION_PUMP))
-      return RELAY_WATER_REPOSITION_PUMP_PIN;
-
-  if (relayName.endsWith(TEXT_RELAY_FEED))
-      return RELAY_FEEDER_PIN;
-
-  // not found!
-  return RELAY_SIZE;
-}
-
-
-
-int availableMemory() {
-  //
-  // gets free available memory
-  //
-  int size = 8192;
-  byte *buf;
-  while ((buf = (byte *) malloc(--size)) == NULL);
-  free(buf);
-  return size;
-}
-
-
-#if (DEBUG_MODE == true)
-  
-  void printMeasure(const measure& measure) {
-    //
-    // print measure values (debug only)
-    //
-    Serial.print(" - value: ");
-    Serial.print(measure.value);
-    Serial.print(", avg: ");
-    Serial.print(measure.average);
-    Serial.print(", max: ");
-    Serial.print(measure.max);
-    Serial.print(", min: ");
-    Serial.println(measure.min);
-  }
-
-#endif
-
-//--------------------------------------------------------------------------------------------------
-//
-// EEPROM
-//
-//--------------------------------------------------------------------------------------------------
-
-void saveConfigurationFlag(const unsigned int& bit, const boolean& value) {
-  //
-  // save configuration flag on EEPROM
-  //
-  #if (USE_EEPROM == true)
-    byte flags = EEPROM.read(EEPROM_FLAGS_ADDRESS);
-    bitWrite(flags,  bit, value);
-    EEPROM.update(EEPROM_FLAGS_ADDRESS, flags);
-  #endif
-}
-
-
-void setTimersEnabled(const boolean& value) {
-  //
-  // enables/disables timers execution
-  //
-  if (_isTimersEnabled != value) {
-    _isTimersEnabled = value;
-    #if (USE_EEPROM == true)
-      saveConfigurationFlag(EEPROM_FLAG_TIMERS_ENABLED_BIT, value);
-    #endif
-  }
-}
-
-void setFeederTimersEnabled(const boolean& value) {
-  //
-  // enables/disables feeder timers execution
-  //
-  if (_isFeedingTimersEnabled != value) {
-    _isFeedingTimersEnabled = value;
-    #if (USE_EEPROM == true)
-      saveConfigurationFlag(EEPROM_FLAG_FEEDER_TIMERS_ENABLED_BIT, value);
-    #endif
-  }
-}
-
-void loadConfigurations(){
-  //
-  // loads configuration from EEPROM
-  //
-  unsigned int index;
-  #if (USE_EEPROM == true)
-
-    #if (DEBUG_MODE == true)
-      Serial.println(F("loading configurations from EEPROM"));
-    #endif
-
-    byte check = EEPROM.read(EEPROM_START_ADDRESS);
-    if (check != EEPROM_START_CHECK) {
-      // EEPROM checker not found: loads default configurations
-      #if (DEBUG_MODE == true)
-        Serial.println(F("no previous data found on EEPROM! loading default configurations!"));
-      #endif
-      // loads default configuration
-      loadDefaultConfigurations();      
-      // saves default
-      saveConfigurations();
-      return;
-    }    
-    
-    // loads states flags
-    byte states = EEPROM.read(EEPROM_FLAGS_ADDRESS);
-    _isTimersEnabled = bitRead(states, EEPROM_FLAG_TIMERS_ENABLED_BIT) == 1;
-    _isFeedingTimersEnabled = bitRead(states, EEPROM_FLAG_FEEDER_TIMERS_ENABLED_BIT) == 1;
-        
-    #if (DEBUG_MODE == true)
-      Serial.print(F(" - timers enabled: "));
-      Serial.print(toStr(_isTimersEnabled));
-      Serial.print(F(" - feeding timers enabled: "));
-      Serial.print(toStr(_isFeedingTimersEnabled));
-    #endif
-    
-    // alarms bounds (min, max)
-    unsigned int address = EEPROM_ALARM_BOUNDS_ADDRESS;
-    EEPROM.get(address, _alarmBoundWaterTemperatureMax);
-    address+= sizeof(float);
-    EEPROM.get(address, _alarmBoundWaterTemperatureMin);
-    address+= sizeof(float);
-    EEPROM.get(address, _alarmBoundWaterPhMax);
-    address+= sizeof(float);
-    EEPROM.get(address, _alarmBoundWaterPhMin);
-    address+= sizeof(float);
-    
-    #if (DEBUG_MODE == true)
-      Serial.print(F(" - temp max: "));
-      Serial.println(_alarmBoundWaterTemperatureMax);
-      Serial.print(F(" - temp min: "));
-      Serial.println(_alarmBoundWaterTemperatureMin);
-      Serial.print(F(" - ph max: "));
-      Serial.println(_alarmBoundWaterPhMax);
-      Serial.print(F(" - ph min: "));
-      Serial.println(_alarmBoundWaterPhMin);
-    #endif
-
-    loadTimers();    
-
-  #else    
-    // loads default configurations
-    loadDefaultConfigurations();    
-  #endif
-}
-
-void loadTimers() {
-  //
-  // loads timers from EEPROM
-  //
-  #if (USE_STANDALONE_TIMERS == true && USE_EEPROM == true)
-    byte check = EEPROM.read(EEPROM_START_ADDRESS);
-    if (check != EEPROM_START_CHECK) {      
-      // EEPROM checker not found: no timers!
-      #if (DEBUG_MODE == true)
-        Serial.println(F("Warning: no previous configuration found on EEPROM!"));
-      #endif
-
-      cleanTimers();
-      return;    
-    }
-
-    // reads timers
-    address= EEPROM_TIMERS_ADDRESS;
-    unsigned int n = EEPROM.read(address);
-    #if (DEBUG_MODE == true)
-      Serial.print(F("Loading "));
-      Serial.print(n);
-      Serial.println(F("timers from EEPROM:"));
-    #endif
-
-    for (unsigned int i = 0; i < n; i++){
-      // relay "bit 7" is the "enabled" state
-      byte relayIndex = EEPROM.read(address++);
-      RELAY_TIMERS[i].enabled = bitRead(relayIndex, 7);
-      bitWrite(relayIndex, 7, 0);      
-      RELAY_TIMERS[i].relayIndex = relayIndex; 
-      RELAY_TIMERS[i].turnOnHour = EEPROM.read(address++);;
-      RELAY_TIMERS[i].turnOnMinute = EEPROM.read(address++);;
-      RELAY_TIMERS[i].turnOffHour = EEPROM.read(address++);;
-      RELAY_TIMERS[i].turnOffMinute = EEPROM.read(address++);;
-      RELAY_TIMERS[i].active = true;
-
-      #if (DEBUG_MODE == true)
-        printTimer(RELAY_TIMERS[i], i);
-      #endif
-    }
-  #endif
-}
-
-void saveConfigurations(const bool savingTimers = true) {
-  //
-  // saves configuration on EEPROM
-  //
-  #if (USE_EEPROM == true)
-    
-    #if (DEBUG_MODE == true)
-      Serial.println(F("saving current configurations at EEPROM"));
-    #endif
-
-    // EEPROM value checker
-    EEPROM.update(EEPROM_START_ADDRESS, EEPROM_START_CHECK);
-    
-    // general state flags
-    byte flags = EEPROM.read(EEPROM_FLAGS_ADDRESS);
-    bitWrite(flags, EEPROM_FLAG_TIMERS_ENABLED_BIT, _isTimersEnabled);
-    bitWrite(flags, EEPROM_FLAG_FEEDER_TIMERS_ENABLED_BIT, _isTimersEnabled);
-    EEPROM.update(EEPROM_FLAGS_ADDRESS, flags);
-
-    float value;
-    // alarms bounds (min, max)    
-    unsigned int address = EEPROM_ALARM_BOUNDS_ADDRESS;
-    value = EEPROM.get(address, value);
-    if (value != _alarmBoundWaterTemperatureMax)
-      EEPROM.put(address, _alarmBoundWaterTemperatureMax);
-    address+= sizeof(float);
-
-    value = EEPROM.get(address, value);
-    if (value != _alarmBoundWaterTemperatureMin)
-      EEPROM.put(address, _alarmBoundWaterTemperatureMin);
-    address+= sizeof(float);
-
-    value = EEPROM.get(address, value);
-    if (value != _alarmBoundWaterPhMax)
-      EEPROM.put(address, _alarmBoundWaterPhMax);
-    address+= sizeof(float);
-
-    value = EEPROM.get(address, value);
-    if (value != _alarmBoundWaterPhMin)
-      EEPROM.put(address, _alarmBoundWaterPhMin);
-    address+= sizeof(float);
-    
-    // // saves pressure reference
-    // value = EEPROM.get(address, value);
-    // if (value != _measuredAirPressure.average)
-    //   EEPROM.put(address, _measuredAirPressure.average);
-    
-    if (savingTimers)
-      saveTimers();
-
-  #endif
-}
-
-
-void saveTimers() {
-  //
-  // saves timers configurations on EEPROM
-  //
-  #if (USE_EEPROM == true)      
-    unsigned int n_timers = getTimersCount();
-    #if (DEBUG_MODE == true)
-      Serial.print(F("Saving "));
-      Serial.print(n_timers);
-      Serial.println(F(" timers at EEPROM"));
-    #endif
-    
-    unsigned int address = EEPROM_TIMERS_ADDRESS;
-    EEPROM.update(address++, n_timers);
-
-    for (unsigned int i = 0; i < TIMERS_SIZE; i++) {     
-      // for each timer, check if its active (and valid)
-      if (RELAY_TIMERS[i].active && is_valid_timer(RELAY_TIMERS[i])) {
-        byte relayIndex = RELAY_TIMERS[i].relay;
-        if (RELAY_TIMERS[i].enabled)
-          bitWrite(relayIndex, 7, 1);
-        EEPROM.update(address++, relayIndex);
-        EEPROM.update(address++, RELAY_TIMERS[i].turnOnHour);
-        EEPROM.update(address++, RELAY_TIMERS[i].turnOnMinute);
-        EEPROM.update(address++, RELAY_TIMERS[i].turnOffHour);
-        EEPROM.update(address++, RELAY_TIMERS[i].turnOffMinute);
-      }
-    }
-
-    #if (DEBUG_MODE == true)
-      Serial.println(F("saved timers:"));
-      printTimers();
-    #endif
-
-  #endif
-}
-
-void loadDefaultConfigurations() {
-  //
-  // loads default configurations
-  //
-  #if (DEBUG_MODE == true)
-    Serial.println(F("Loading default configurations"));
-  #endif
-
-  _isTimersEnabled = USE_STANDALONE_TIMERS;
-  _isFeedingTimersEnabled = ENABLE_FEEDING_TIMER;
-
-  // default alarms bounds
-  _alarmBoundWaterTemperatureMax = DEFAULT_ALARM_BOUND_TEMP_MAX;
-  _alarmBoundWaterTemperatureMin = DEFAULT_ALARM_BOUND_TEMP_MIN;
-  _alarmBoundWaterPhMax = DEFAULT_ALARM_BOUND_PH_MAX;
-  _alarmBoundWaterPhMin = DEFAULT_ALARM_BOUND_PH_MIN;
-  
-  // default timers
-  loadDefaultTimers();
-}
-
-void loadDefaultTimers(){
-  //
-  // loads default timers configurations
-  //
-  cleanTimers();
-
-  unsigned int index = getRelayIndexByPin(RELAY_LIGHTS_PIN);
-  RELAY_TIMERS[0].enabled = true; // LIGHTS: 06:00-23:00h
-  RELAY_TIMERS[0].relayIndex = index; 
-  RELAY_TIMERS[0].turnOnHour = DEFAULT_TIMER_LIGHT_ON;
-  RELAY_TIMERS[0].turnOnMinute = 0;
-  RELAY_TIMERS[0].turnOffHour = DEFAULT_TIMER_LIGHT_OFF;
-  RELAY_TIMERS[0].turnOffMinute = 0;
-  RELAY_TIMERS[0].active = true;
-
-  index = getRelayIndexByPin(RELAY_FILTER_UV_PIN);
-  RELAY_TIMERS[1].enabled = true; // UV FILTER: 08:00-15:00h
-  RELAY_TIMERS[1].relayIndex = index;
-  RELAY_TIMERS[1].turnOnHour = DEFAULT_TIMER_UV_ON;
-  RELAY_TIMERS[1].turnOnMinute = 0;
-  RELAY_TIMERS[1].turnOffHour = DEFAULT_TIMER_UV_OFF;
-  RELAY_TIMERS[1].turnOffMinute = 0;
-  RELAY_TIMERS[1].active = true;
-  
-  index = getRelayIndexByPin(RELAY_FEEDER_PIN);
-  RELAY_TIMERS[2].relayIndex = index;  //FEED 07h
-  RELAY_TIMERS[2].turnOnHour = DEFAULT_TIMER_FEED_1;
-  RELAY_TIMERS[2].turnOnMinute = 00;
-  RELAY_TIMERS[2].turnOffHour = 00;
-  RELAY_TIMERS[2].turnOffMinute = 00;
-  RELAY_TIMERS[2].active = true;
-  
-  RELAY_TIMERS[3].relayIndex = index; //FEED 12h
-  RELAY_TIMERS[3].turnOnHour = DEFAULT_TIMER_FEED_2;
-  RELAY_TIMERS[3].turnOnMinute = 00;
-  RELAY_TIMERS[3].turnOffHour = 00;
-  RELAY_TIMERS[3].turnOffMinute = 00;
-  RELAY_TIMERS[3].active = true;
-  
-  RELAY_TIMERS[4].relayIndex = index; //FEED 18h
-  RELAY_TIMERS[4].turnOnHour = DEFAULT_TIMER_FEED_3;
-  RELAY_TIMERS[4].turnOnMinute = 00;
-  RELAY_TIMERS[4].turnOffHour = 00;
-  RELAY_TIMERS[4].turnOffMinute = 00;
-  RELAY_TIMERS[4].active = true;
-
-  #if (DEBUG_MODE == true)
-    Serial.println(F("default timers set (factory reset):"));
-    printTimers();
-  #endif
-}
-//--------------------------------------------------------------------------------------------------
-//
-// reading sensors
-//
-//--------------------------------------------------------------------------------------------------
-
-void readData() {
-  //
-  // read sensors data
-  //
-  #if (USE_STANDALONE_TIMERS == true)
-    // read real time clock
-    _now = _clock.now();
-  #else
-    // testing value
-    _now = DateTime(2000, 1, 1, 12, 30, 0);
-  #endif
-
-  //
-  // pH sensor
+  // reads all sensors, except water levels
   //
   #if (USE_WATER_PH_SENSOR == true)
-    updateMeasure(_measuredWaterPh, 7.8);
-  #else
-    // testing value
-    updateMeasure(_measuredWaterPh, 7.8);
+    // average of 16 readings: pH probes are noisy
+    unsigned int total = 0;
+    for (byte i = 0; i < 16; i++)
+      total += analogRead(WATER_PH_SENSOR_PH450C_PIN);
+    const float voltage = total * 5.0 / (16 * 1024.0);
+    updateMeasure(_waterPh, 7.0 + (PH_NEUTRAL_VOLTAGE - voltage) / PH_VOLTAGE_PER_UNIT, 0, 14);
   #endif
 
-  //
-  // water level sensors
-  //
-  #if (USE_WATER_LEVEL_SENSORS == true)
-    // level sensor open (false) => LevelLow alarm = true 
-    _waterDrainLevelLow = !digitalRead(DRAIN_WATER_LOW_LEVEL_SENSOR_PIN);
-    _waterSumpLevelLow = !digitalRead(SUMP_WATER_LOW_LEVEL_SENSOR_PIN);
-  #else
-    // testing values
-    _waterDrainLevelLow = false;
-    _waterSumpLevelLow = false;
-  #endif
-
-  //
-  // water temperature sensor
-  //
   #if (USE_WATER_TEMPERATURE_SENSOR == true)
-    _sensorWaterTemperature.requestTemperatures();
-    updateMeasure(_measuredWaterTemperature, _sensorWaterTemperature.getTempCByIndex(0));        
-    
-    #if (USE_HOME_ASSISTANT == true)       
-      sensorWaterTemp.setValue(_measuredWaterTemperature.average);
-    #endif
-
-  #else
-    // testing value
-    updateMeasure(_measuredWaterTemperature, 27.2);
+    if (!_waterTemperatureRequested) {
+      // starts to measure: see "readWaterTemperature"
+      _sensorWaterTemperature.requestTemperatures();
+      _waterTemperatureRequested = true;
+      _waterTemperatureRequestTime = millis();
+    }
   #endif
 
-  // 
-  // DTH11 temperature & humidity sensor
-  //
   #if (USE_AIR_TEMPERATURE_SENSOR == true)
-    updateMeasure(_measuredAirTemperature, _sensorAirTemperature.readTemperature());
-    updateMeasure(_measuredAirHumidity, _sensorAirTemperature.readHumidity());
-        
-    #if (USE_HOME_ASSISTANT == true) 
-      sensorAirTemp.setValue(_measuredAirTemperature.average);
-      sensorAirHumidity.setValue(_measuredAirHumidity.average);
-    #endif
-
-  #else
-    // testing values
-    updateMeasure(_measuredAirTemperature, 27.2);
-    updateMeasure(_measuredAirHumidity, 60.3);
+    updateMeasure(_airTemperature, _sensorAirTemperature.readTemperature(), -40, 80);
+    updateMeasure(_airHumidity, _sensorAirTemperature.readHumidity(), 0, 100);
   #endif
 
-  // 
-  // pressure sensor
-  //
   #if (USE_AIR_PRESSURE_SENSOR == true)
-    // air pressure
-    updateMeasure(_measuredAirPressure, _sensorAirPresure.readPressure());
-    updateMeasure(_measuredAirAltitude, _sensorAirPresure.readAltitude());
-    updateMeasure(_measuredAirSealevelPressure, _sensorAirPresure.readSealevelPressure());
-    
-    #if (USE_HOME_ASSISTANT == true) 
-      sensorAirPressure.setValue(_measuredAirPressure.average);
-    #endif
-
-  #else
-    // testing values
-    updateMeasure(_measuredAirPressure, 1000);
-    updateMeasure(_measuredAirAltitude, 10);
-    updateMeasure(_measuredAirSealevelPressure, 1000);
+    if (_hasPressureSensor) {
+      const float pressure = _sensorAirPressure.readPressure() / 100.0;
+      updateMeasure(_airPressure, pressure, 300, 1100);
+      if (_airPressure.failures == 0) {
+        // international barometric formula
+        updateMeasure(_airAltitude, 44330.0 * (1.0 - pow(pressure / 1013.25, 0.1903)), -500, 9000);
+        updateMeasure(_airSealevelPressure, pressure / pow(1.0 - ALTITUDE_METERS / 44330.0, 5.255), 300, 1200);
+      }
+    }
   #endif
-
 }
 
-bool readButtons() {
+void readWaterTemperature() {
   //
-  // reads buttons
+  // gets the water temperature after the end of the conversion
+  //
+  #if (USE_WATER_TEMPERATURE_SENSOR == true)
+    if (_waterTemperatureRequested && millis() - _waterTemperatureRequestTime >= 800) {
+      _waterTemperatureRequested = false;
+      // also discards the DS18B20 error codes: -127 (disconnected) and 85 (power on)
+      updateMeasure(_waterTemperature, _sensorWaterTemperature.getTempCByIndex(0), 0, 60);
+    }
+  #endif
+}
+
+bool isPressed(Button& button) {
+  //
+  // returns true just once for each press (with debounce)
+  //
+  const bool pressed = (digitalRead(button.pin) == LOW);
+  if (pressed == button.pressed) {
+    button.pending = false;
+    return false;
+  }
+  if (!button.pending) {
+    button.pending = true;
+    button.since = millis();
+    return false;
+  }
+  if (millis() - button.since < BUTTON_DEBOUNCE_TIME)
+    return false;
+  button.pressed = pressed;
+  button.pending = false;
+  return pressed;
+}
+
+void readButtons() {
+  //
+  // reads push buttons
+  //
+  // remark: these pins do not support interruptions on Mega 2560 (only 2, 3, 18 to 21 and the pin change
+  // ones), but the main loop never waits: buttons are checked all the time
   //
   #if (USE_PUSH_BUTTONS == true)
-    
-    if (digitalRead(PUSH_BUTTON_TURN_OFF_PIN) == LOW) {
-      turnOff();
-      return true;
-    }
-    if (digitalRead(PUSH_BUTTON_RESTART_PIN) == LOW) {
+    if (isPressed(_buttonTurnOff))
+      setMode(MODE_TURNED_OFF);
+    if (isPressed(_buttonRestart))
       restart();
-      return true;
-    }
-    if (digitalRead(PUSH_BUTTON_LIGHTS_PIN) == LOW) {
-      setRelay(RELAY_LIGHTS_PIN, true, false, true);
-      return true;
-    }
-    if (digitalRead(PUSH_BUTTON_PWC_ROUTINE_PIN) == LOW) {
-      runWaterParcialChangeRoutine();
-      return true;
-    }
-    if (digitalRead(PUSH_BUTTON_MANUAL_CLEANING_PIN) == LOW) {
-      runManualCleaning();
-      return true;
-    }
-    if (digitalRead(PUSH_BUTTON_FEEDING_PIN) == LOW) {
+    if (isPressed(_buttonLights))
+      setOverride(RELAY_LIGHTS, !_relayOn[RELAY_LIGHTS]);
+    if (isPressed(_buttonPwc))
+      startPwc();
+    if (isPressed(_buttonCleaning))
+      setMode(MODE_MANUAL_CLEANING);
+    if (isPressed(_buttonFeed))
       feed();
-      return true;
-    }
-
   #endif
+}
 
-  // no button pressed
-  return false;
+//--------------------------------------------------------------------------------------------------
+//
+// alarms
+//
+//--------------------------------------------------------------------------------------------------
+
+Alarm getAlarm() {
+  //
+  // gets the most important alarm
+  //
+  #if (ENABLE_SENSOR_ALARMS == true)
+    if (_pwcFailed)
+      return ALARM_PWC_FAILED;
+    if (_pumpBlocked[RELAY_REPOSITION] || _pumpBlocked[RELAY_DRAIN])
+      return ALARM_PUMP_TIMEOUT;
+    if (_sumpLevel.low && _mode == MODE_RUNNING)
+      return ALARM_LOW_WATER_LEVEL;
+    #if (USE_WATER_TEMPERATURE_SENSOR == true)
+      if (!_waterTemperature.valid) {
+        // it is not a failure while waiting for the first measure
+        if (_waterTemperature.failures > 0)
+          return ALARM_TEMPERATURE_SENSOR;
+      }
+      else if (_waterTemperature.value > _temperatureMax)
+        return ALARM_HIGH_TEMPERATURE;
+      else if (_waterTemperature.value < _temperatureMin)
+        return ALARM_LOW_TEMPERATURE;
+    #endif
+    if (_waterPh.valid && _waterPh.average < _phMin)
+      return ALARM_LOW_PH;
+    if (_waterPh.valid && _waterPh.average > _phMax)
+      return ALARM_HIGH_PH;
+  #endif
+  return ALARM_NONE;
+}
+
+//--------------------------------------------------------------------------------------------------
+//
+// weather station
+//
+//--------------------------------------------------------------------------------------------------
+
+void updatePressureHistory() {
+  _pressureHistory[_pressureHistoryNext] = _airPressure.average;
+  _pressureHistoryNext = (_pressureHistoryNext + 1) % PRESSURE_HISTORY_SIZE;
+  if (_pressureHistoryCount < PRESSURE_HISTORY_SIZE)
+    _pressureHistoryCount++;
+}
+
+Weather getForecast() {
+  //
+  // standalone weather forecast: requires 3 hours of measurements
+  //
+  #if (ENABLE_WEATHER_STATION == true && USE_AIR_PRESSURE_SENSOR == true)
+    if (_airPressure.valid && _pressureHistoryCount == PRESSURE_HISTORY_SIZE)
+      // when the history is full, next position is the oldest one
+      return forecastFromTrend(_airPressure.average - _pressureHistory[_pressureHistoryNext],
+        _airHumidity.valid ? _airHumidity.average : NAN);
+  #endif
+  return WEATHER_NO_FORECAST;
+}
+
+Weather forecastFromTrend(float change, float humidity) {
+  //
+  // weather forecast by barometric tendency: pressure change (hPa) over the last 3 hours
+  // ranges: "slowly" (up to 1.5), "moderate" (up to 3.5), "quickly" (up to 6.0) and "very rapidly"
+  //
+  if (change < -6.0)
+    return WEATHER_THUNDERSTORM;
+  if (change < -3.5)
+    return WEATHER_HEAVY_RAIN;
+  if (change < -2.5)
+    return WEATHER_RAINING;
+  if (change < -1.5)
+    return WEATHER_LIGHT_RAIN;
+  if (humidity < 30)
+    return WEATHER_DRY;
+  if (change > 1.5)
+    return WEATHER_GOOD;
+  return WEATHER_NO_CHANGES;
+}
+
+const __FlashStringHelper* weatherName(Weather weather) {
+  switch (weather) {
+    case WEATHER_GOOD: return TEXT_WEATHER_GOOD;
+    case WEATHER_DRY: return TEXT_WEATHER_DRY;
+    case WEATHER_NO_CHANGES: return TEXT_WEATHER_NO_CHANGES;
+    case WEATHER_LIGHT_RAIN: return TEXT_WEATHER_LIGHT_RAIN;
+    case WEATHER_RAINING: return TEXT_WEATHER_RAINING;
+    case WEATHER_HEAVY_RAIN: return TEXT_WEATHER_HEAVY_RAIN;
+    case WEATHER_THUNDERSTORM: return TEXT_WEATHER_TUNDERSTORM;
+    default: return TEXT_WEATHER_NO_FORECAST;
+  }
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -1946,1060 +1595,485 @@ bool readButtons() {
 //
 //--------------------------------------------------------------------------------------------------
 
-void showDateTime() {
+void updateDisplay() {
   //
-  // Shows current date and time
+  // refreshes the LCD display (and serial, on debug mode)
+  //
+  _displayChanged = false;
+  _line1.clear();
+  _line2.clear();
+
+  switch (_mode) {
+    case MODE_PWC:
+      _line1.print(TEXT_PWC_STARTING);
+      if (_pwcStep == PWC_DRAIN)
+        _line2.print(TEXT_DRAINING_WATER);
+      else if (_pwcStep == PWC_EMPTY_SUMP)
+        _line2.print(TEXT_CHECKING);
+      else
+        _line2.print(TEXT_REPLACING_WATER);
+      break;
+    case MODE_MANUAL_CLEANING:
+      _line1.print(TEXT_MANUAL_CLEANING);
+      break;
+    case MODE_TURNED_OFF:
+      _line1.print(TEXT_TURN_OFF);
+      break;
+    default:
+      showPage();
+      break;
+  }
+
+  // alarms replace the 2nd line
+  const Alarm alarm = getAlarm();
+  if (alarm != ALARM_NONE && _mode != MODE_PWC) {
+    _line2.clear();
+    switch (alarm) {
+      case ALARM_PWC_FAILED:
+        _line2.print(TEXT_ALARM_PWC_FAILED);
+        break;
+      case ALARM_PUMP_TIMEOUT:
+        _line2.print(TEXT_ALARM_PUMP_TIMEOUT);
+        break;
+      case ALARM_LOW_WATER_LEVEL:
+        _line2.print(TEXT_ALARM_LOW_WATER_LEVEL);
+        break;
+      case ALARM_TEMPERATURE_SENSOR:
+        _line2.print(TEXT_ALARM_TEMPERATURE_SENSOR);
+        break;
+      case ALARM_HIGH_TEMPERATURE:
+      case ALARM_LOW_TEMPERATURE:
+        _line2.print(alarm == ALARM_HIGH_TEMPERATURE ? TEXT_ALARM_HIGH_TEMPERATURE : TEXT_ALARM_LOW_TEMPERATURE);
+        _line2.print(_waterTemperature.value);
+        _line2.print('C');
+        break;
+      default:
+        _line2.print(alarm == ALARM_LOW_PH ? TEXT_ALARM_LOW_PH : TEXT_ALARM_HIGH_PH);
+        _line2.print(_waterPh.average);
+        break;
+    }
+  }
+
+  #if (DEBUG_MODE == true)
+    Serial.print('[');
+    Serial.print(_line1.text);
+    Serial.print(F("] ["));
+    Serial.print(_line2.text);
+    Serial.println(']');
+  #endif
+
+  // fills with spaces: does not need to clear the display (no blinking)
+  while (_line1.length < 16)
+    _line1.print(' ');
+  while (_line2.length < 16)
+    _line2.print(' ');
+  #if (USE_LCD_DISPLAY == true)
+    _lcd.setCursor(0, 0);
+    _lcd.print(_line1.text);
+    _lcd.setCursor(0, 1);
+    _lcd.print(_line2.text);
+  #endif
+}
+
+void showPage() {
+  //
+  // rotating messages
+  //
+  switch (_page) {
+    case PAGE_WATER_TEMPERATURE_MIN:
+    case PAGE_WATER_TEMPERATURE_MAX:
+    case PAGE_WATER_TEMPERATURE_AVG:
+      _line1.print(TEXT_WATER_TEMPERATURE);
+      _line1.print(_waterTemperature.value);
+      _line1.print('C');
+      if (_page == PAGE_WATER_TEMPERATURE_MIN) {
+        _line2.print(TEXT_MIN);
+        _line2.print(_waterTemperature.min);
+      } else if (_page == PAGE_WATER_TEMPERATURE_MAX) {
+        _line2.print(TEXT_MAX);
+        _line2.print(_waterTemperature.max);
+      } else {
+        _line2.print(TEXT_AVG);
+        _line2.print(_waterTemperature.average);
+      }
+      _line2.print('C');
+      break;
+
+    case PAGE_WATER_PH:
+      _line1.print(TEXT_WATER_PH);
+      _line1.print(_waterPh.value);
+      _line2.print(TEXT_AVG);
+      _line2.print(_waterPh.average);
+      break;
+
+    case PAGE_AIR_TEMPERATURE:
+      _line1.print(TEXT_AIR_TEMPERATURE);
+      _line1.print(_airTemperature.value, 1);
+      _line1.print('C');
+      _line2.print(TEXT_AIR_HUMIDITY);
+      _line2.print(_airHumidity.value, 1);
+      _line2.print('%');
+      break;
+
+    case PAGE_AIR_PRESSURE:
+      _line1.print(TEXT_AIR_PRESSURE);
+      _line1.print(_airPressure.value, 0);
+      _line1.print(F(" hPa"));
+      _line2.print(TEXT_ALTITUDE);
+      _line2.print(_airAltitude.average, 0);
+      _line2.print('m');
+      break;
+
+    case PAGE_WEATHER_FORECAST:
+      _line1.print(TEXT_LOCAL_FORECAST);
+      _line2.print(weatherName(getForecast()));
+      break;
+
+    case PAGE_FLAGS:
+      _line1.print(TEXT_LIGHTS);
+      if (_overrides[RELAY_LIGHTS] == OVERRIDE_NONE)
+        _line1.print(TEXT_TIMER);
+      else
+        _line1.print(_overrides[RELAY_LIGHTS] == OVERRIDE_ON ? TEXT_ON : TEXT_OFF);
+      _line2.print(TEXT_FEED);
+      _line2.print(_timersEnabled && _feedingTimersEnabled ? TEXT_TIMER : TEXT_OFF);
+      break;
+
+    default:
+      if (!_clockValid) {
+        _line1.print(TEXT_CLOCK_NOT_FOUND);
+        break;
+      }
+      char text[17];
+      snprintf_P(text, sizeof(text), PSTR("%02u/%02u/%04u %02u:%02u"), (unsigned int)_now.day(), (unsigned int)_now.month(),
+        (unsigned int)_now.year(), (unsigned int)_now.hour(), (unsigned int)_now.minute());
+      _line1.print(text);
+      if (_now.hour() >= 6 && _now.hour() < 12)
+        _line2.print(TEXT_GOOD_MORNING);
+      else if (_now.hour() >= 12 && _now.hour() < 18)
+        _line2.print(TEXT_GOOD_AFTERNOON);
+      else
+        _line2.print(TEXT_GOOD_NIGHT);
+      break;
+  }
+}
+
+//--------------------------------------------------------------------------------------------------
+//
+// clock & timers
+//
+//--------------------------------------------------------------------------------------------------
+
+void setupClock() {
+  //
+  // initialize real time clock (RTC). Without it the timers are suspended, but everything else keeps working
   //
   #if (USE_RTC_CLOCK == true)
-    DateTime now = _clock.now();  
-    unsigned int hour = now.hour();
-
-    #if (DEBUG_MODE == true)
-      // shows date time at serial (debug)
-      Serial.print(now.day(), DEC);
-      Serial.print("/");
-      Serial.print(now.month(), DEC);
-      Serial.print("/");
-      Serial.print(now.year(), DEC);
-      Serial.print(" ");
-      Serial.print(now.hour(), DEC);
-      Serial.print(":");
-      Serial.println(now.minute(), DEC);
-      // shows greetings message
-      if (hour > 6 && hour < 12) 
-        Serial.println(TEXT_GOOD_MORNING);       
-      else if (hour >= 12 && hour < 18) 
-        Serial.println(TEXT_GOOD_AFTERNOON);      
-      else 
-        Serial.println(TEXT_GOOD_NIGHT);      
-    #endif
-
-    #if (USE_LCD_DISPLAY == true)
-      // shows date time at LCD display
-      _lcd.setCursor(0, 0);
-      _lcd.print(now.day(), DEC);
-      _lcd.print("/");
-      _lcd.print(now.month(), DEC);
-      _lcd.print("/");
-      _lcd.print(now.year(), DEC);
-      _lcd.print(" ");
-      _lcd.print(now.hour(), DEC);
-      _lcd.print(":");
-      _lcd.print(now.minute(), DEC);
-      _lcd.setCursor(0, 1);
-      // shows greetings message
-      if (hour > 6 && hour < 12) 
-        _lcd.print(TEXT_GOOD_MORNING);       
-      else if (hour >= 12 && hour < 18) 
-        _lcd.print(TEXT_GOOD_AFTERNOON);      
-      else 
-        _lcd.print(TEXT_GOOD_NIGHT);      
-    #endif
-
-  #endif
-}
-
-void showAirTemperature1() {
-  //
-  // Shows atmosferic data (1):
-  // - air temperature
-  // - humidity
-  //
-  #if (DEBUG_MODE == true)    
-    Serial.print(TEXT_AIR_TEMPERATURE);
-    printMeasure(_measuredAirTemperature);
-
-    Serial.print(TEXT_AIR_HUMIDITY);
-    printMeasure(_measuredAirHumidity);
-  #endif
-
-  #if (USE_LCD_DISPLAY == true)
-    _lcd.setCursor(0, 0);
-    _lcd.print(TEXT_AIR_TEMPERATURE);
-    _lcd.print(_measuredAirTemperature.value);
-    _lcd.print(str_unit_temperature);
-    _lcd.setCursor(0, 1);
-    _lcd.print(TEXT_AIR_HUMIDITY);
-    _lcd.print(_measuredAirHumidity.value);
-    _lcd.print(F("%"));
-  #endif
-}
-
-void showAirTemperature2() {
-  //
-  // Shows atmosferic data (2):
-  // - atmosferic pressure
-  // - altitude
-  //
-  #if (DEBUG_MODE == true)    
-    Serial.print(TEXT_AIR_PRESSURE);
-    printMeasure(_measuredAirPressure);
-
-    Serial.print(TEXT_ALTITUDE);
-    printMeasure(_measuredAirAltitude);
-  #endif
-
-  #if (USE_LCD_DISPLAY == true)
-    _lcd.setCursor(0, 0);
-    _lcd.print(TEXT_AIR_PRESSURE);
-    _lcd.print(_measuredAirPressure.value / 100, 0);
-    _lcd.print(F("mPa"));
-    
-    _lcd.setCursor(0, 1);
-    _lcd.print(TEXT_ALTITUDE);
-    _lcd.print(_measuredAirAltitude.average, 0);
-    _lcd.print(F("m"));
-  #endif
-}
-
-void showLocalWeatherForecast() {
-  //
-  // shows local weater forecast
-  //
-  #if (ENABLE_WEATHER_STATION == true)
-    unsigned int forecast = getStandaloneWeatherForecast();
-
-    #if (DEBUG_MODE == true)
-      //
-      // debug
-      //
-      Serial.print(TEXT_LOCAL_FORECAST);
-      switch (forecast) {
-        case WEATHER_CODE_GOOD:
-          Serial.println(TEXT_WEATHER_GOOD);
-          break;
-        case WEATHER_CODE_DRY:
-          Serial.println(TEXT_WEATHER_DRY);
-          break;
-        case WEATHER_CODE_LIGHT_RAIN:
-          Serial.println(TEXT_WEATHER_LIGHT_RAIN);  
-          break;
-        case WEATHER_CODE_RAINING:
-          Serial.println(TEXT_WEATHER_RAINING);  
-          break;
-        case WEATHER_CODE_HEAVY_RAIN:
-          Serial.println(TEXT_WEATHER_HEAVY_RAIN);  
-          break;
-        case WEATHER_CODE_TUNDERSTORM:
-          Serial.println(TEXT_WEATHER_TUNDERSTORM);  
-          break;
-        case WEATHER_CODE_NO_CHANGES:
-          Serial.println(TEXT_WEATHER_NO_CHANGES);
-          break;
-        default:
-          Serial.println(TEXT_WEATHER_NO_FORECAST);
-          break;
-      }  
-    #endif
-
-    #if (USE_LCD_DISPLAY == true)
-      //
-      // LCD display
-      //
-      _lcd.setCursor(0, 0);
-      _lcd.print(TEXT_LOCAL_FORECAST);
-      _lcd.setCursor(0, 1);
-      switch (forecast) {
-        case WEATHER_CODE_GOOD:
-          _lcd.print(TEXT_WEATHER_GOOD);
-          break;
-        case WEATHER_CODE_DRY:
-          _lcd.print(TEXT_WEATHER_DRY);
-          break;
-        case WEATHER_CODE_LIGHT_RAIN:
-          _lcd.print(TEXT_WEATHER_LIGHT_RAIN);  
-          break;
-        case WEATHER_CODE_RAINING:
-          _lcd.print(TEXT_WEATHER_RAINING);  
-          break;
-        case WEATHER_CODE_HEAVY_RAIN:
-          _lcd.print(TEXT_WEATHER_HEAVY_RAIN);  
-          break;
-        case WEATHER_CODE_TUNDERSTORM:
-          _lcd.print(TEXT_WEATHER_TUNDERSTORM);  
-          break;
-        case WEATHER_CODE_NO_CHANGES:
-          _lcd.print(TEXT_WEATHER_NO_CHANGES);
-          break;
-        default:
-          _lcd.print(TEXT_WEATHER_NO_FORECAST);
-          break;
-      }  
-    #endif
-
-  #endif
-}
-
-void showWaterTemperature(int idx) {
-  //
-  // Shows temperature and specified statistic
-  // 
-  // parameters:
-  //    idx: 0 = shows min, 1 = shows max, 2 = shows average
-  //  
-  #if (DEBUG_MODE == true)
-    Serial.print(TEXT_WATER_TEMPERATURE);
-    printMeasure(_measuredWaterTemperature);
-  #endif
-
-  #if (USE_LCD_DISPLAY == true)
-    _lcd.setCursor(0, 0);
-    _lcd.print(TEXT_WATER_TEMPERATURE);
-    _lcd.print(_measuredWaterTemperature.value);
-    _lcd.print(F("C"));
-    _lcd.setCursor(0, 1);
-    switch (idx) {
-      case 1:
-        _lcd.print(TEXT_MIN);
-        _lcd.print(_measuredWaterTemperature.min);
-        break;
-      case 2:
-        _lcd.print(TEXT_MAX);
-        _lcd.print(_measuredWaterTemperature.max);
-        break;
-      case 3:
-        _lcd.print(TEXT_AVG);
-        _lcd.print(_measuredWaterTemperature.average);
-        break;
-    }
-    _lcd.print(F("C"));
-  #endif
-}
-
-void showWaterPh() {
-  //
-  // Shows Ph
-  //
-  #if (DEBUG_MODE == true)
-    Serial.print(TEXT_WATER_PH);
-    printMeasure(_measuredWaterPh);
-  #endif
-
-  #if (USE_LCD_DISPLAY)
-    _lcd.setCursor(0, 0);
-    _lcd.print(TEXT_WATER_PH);
-    _lcd.print(_measuredWaterPh.value);
-    _lcd.setCursor(0, 1);
-    _lcd.print(F("Alcalin: 120 ppm"));
-  #endif  
-}
-
-void showSystemFlags() {
-  //
-  // Shows system flags
-  //
-  unsigned int index = getRelayIndexByPin(RELAY_LIGHTS_PIN);
-  bool lightsForcedOn = RELAY_FORCED_TURN_ON[index];
-  
-  #if (DEBUG_MODE == true)
-    Serial.print(TEXT_LIGHTS);
-    Serial.println((lightsForcedOn ? TEXT_ON : TEXT_TIMER));
-        
-    Serial.print(TEXT_FEED);
-    // feeder timer is forced off: only feed with buttons
-    Serial.println((_isFeedingTimersEnabled ? TEXT_OFF: TEXT_FEED)); 
-  #endif 
-
-  #if (USE_LCD_DISPLAY == true)
-    _lcd.setCursor(0, 0);
-    _lcd.print(TEXT_LIGHTS);
-    _lcd.print((lightsForcedOn ? TEXT_ON : TEXT_TIMER));
-    
-    _lcd.setCursor(0, 1);
-    _lcd.print(TEXT_FEED);
-    // feeder timer is forced off: only feed with buttons
-    _lcd.print((_isFeedingTimersEnabled ? TEXT_OFF : TEXT_TIMER)); 
-  #endif  
-}
-
-//--------------------------------------------------------------------------------------------------
-//
-// weather forecasting
-//
-//--------------------------------------------------------------------------------------------------
-
-unsigned int getStandaloneWeatherForecast(){
-  //
-  // gets standalone weather forecast
-  //
-  if (_measuredAirPressure.max - _measuredAirPressure.average >= 600)  
-    return WEATHER_CODE_NO_FORECAST;
-
-  if (_measuredAirPressure.max - _measuredAirPressure.average >= 550 
-    && _measuredAirPressure.max - _measuredAirPressure.average <= 599) 
-    return WEATHER_CODE_GOOD;
-  
-  if (_measuredAirPressure.max - _measuredAirPressure.average >= 500 
-    && _measuredAirPressure.max - _measuredAirPressure.average <= 549) 
-    return WEATHER_CODE_GOOD;
-  
-  if (_measuredAirPressure.max - _measuredAirPressure.average >= 450 
-    && _measuredAirPressure.max - _measuredAirPressure.average <= 499) 
-    return WEATHER_CODE_GOOD;
-  
-  if (_measuredAirPressure.max - _measuredAirPressure.average >= 400 
-    && _measuredAirPressure.max - _measuredAirPressure.average <= 449) 
-    return WEATHER_CODE_GOOD;
-  
-  if (_measuredAirPressure.max - _measuredAirPressure.average >= 350 
-    && _measuredAirPressure.max - _measuredAirPressure.average <= 399) 
-    return WEATHER_CODE_GOOD;
-  
-  if (_measuredAirPressure.max - _measuredAirPressure.average >= 300 
-    && _measuredAirPressure.max - _measuredAirPressure.average <= 349) 
-    return WEATHER_CODE_GOOD;
-  
-  if (_measuredAirPressure.max - _measuredAirPressure.average >= 200 
-    && _measuredAirPressure.max - _measuredAirPressure.average <= 299) 
-    return WEATHER_CODE_DRY;
-
-  if (_measuredAirPressure.max - _measuredAirPressure.average >= 100 
-    && _measuredAirPressure.max - _measuredAirPressure.average <= 199) 
-    return WEATHER_CODE_NO_CHANGES;
-
-  if (_measuredAirPressure.max - _measuredAirPressure.min >= 200 
-    && _measuredAirPressure.average - _measuredAirPressure.min <= 299) 
-    return WEATHER_CODE_LIGHT_RAIN;
-
-  if (_measuredAirPressure.max - _measuredAirPressure.min >= 300 
-    && _measuredAirPressure.average - _measuredAirPressure.min <= 399) 
-    return WEATHER_CODE_RAINING;
-  
-  if (_measuredAirPressure.max - _measuredAirPressure.min >= 400 
-    && _measuredAirPressure.average - _measuredAirPressure.min <= 499) 
-    return WEATHER_CODE_HEAVY_RAIN;
-  
-  if (_measuredAirPressure.max - _measuredAirPressure.min >= 500 
-    && _measuredAirPressure.average - _measuredAirPressure.min <= 599) 
-    return WEATHER_CODE_TUNDERSTORM;
-  
-  if (_measuredAirPressure.max - _measuredAirPressure.min >= 600)  
-    return WEATHER_CODE_NO_FORECAST;
-  
-  if (_measuredAirHumidity.average < 30)
-    return WEATHER_CODE_DRY;
-
-  return WEATHER_CODE_NO_FORECAST;
-}
-
-//--------------------------------------------------------------------------------------------------
-//
-// timers
-//
-//--------------------------------------------------------------------------------------------------
-#if (USE_STANDALONE_TIMERS == true)
-
-  bool checkInRange(const DateTime& now, const timer& t, const bool& checkTurnOnOnly = false) {
-    //
-    // returns True if the specified time ("now") is between timer "on" window
-    //
-    // "same day" timer, eg:
-    //   - current time:  05:00 am (outside range)
-    //   - turn on:  07:00 am
-    //   - current time:  08:00 am (inside range)
-    //   - turn off: 10:00 am
-    //   - current time:  11:00 am (outside range)
-    //
-    // "next day" timer, eg:
-    //   - current time:  19:00 pm (outside range)
-    //   - turn on:  20:00 pm
-    //   - current time:  23:00 pm (inside range)
-    //   - current time:  03:00 am (inside range)
-    //   - turn off: 05:00 am (next day)
-    //   - current time:  08:00 am (outside range)
-    //
-    unsigned int hour = now.hour(); 
-    unsigned int minute = now.minute();    
-    
-    
-    if (checkTurnOnOnly) {
-      // only checks for start hour:minute
-      return hour == t.turnOnHour && minute == t.turnOnMinute;
-    }
-
-    if (hour < t.turnOnHour || hour > t.turnOffHour)
-      // out of "turn on" hours
-      return false;
-        
-    // checks if before initial "turn on" minute
-    if (hour == t.turnOnHour && minute < t.turnOnMinute)
-      return false;
-
-    // checks if after final "turn on" minute
-    if (hour == t.turnOffHour && minute >= t.turnOffMinute)
-      return false;
-
-    return true;
-  }
-
-  void runTimers() {
-    //
-    // execute the standalone timers
-    //  
-    if (!_isTimersEnabled)
-      // nothing to do!
-      return;
-
-    if (_status >= STATUS_CYCLE_OFF) {
-      // non usual mode: just ensures UV filter is turned off
-      setRelay(RELAY_FILTER_UV_PIN, false);
-      return;
-    }
-
-    #if (USE_RTC_CLOCK == true)
-      if (_clock.lostPower()) {
-        // could not check timers without clock time!!!
-        #if (DEBUG_MODE == true) 
-          Serial.println(F("WARNING: unreliable RTC (lost power status) checking timers"));
-        #endif
-        return;
-      }
-      // gets current date & time (happy day)
-      DateTime now = _clock.now();
-    #else
-      #if (DEBUG_MODE == true) 
-        // DEBUG ONLY: testing timers without RTC connected
-        Serial.println(F(" - checking timers - "));
-        DateTime now = DateTime(2023, 9, 1, 6, 1, 9);  
-      #else
-        // no RTC / no debug: nothing to do!
-        return;
+    if (!_clock.begin()) {
+      #if (DEBUG_MODE == true)
+        Serial.println(F("ERROR: clock RTC DS3231 not found!"));
       #endif
-    #endif
-
-
-    bool shouldFeed = false;
-    for (unsigned int i = 0; i < TIMERS_SIZE; i++) {    
-      // for each timer, check if its enabled, active and valid
-      if (RELAY_TIMERS[i].enabled 
-        && RELAY_TIMERS[i].active 
-        && is_valid_timer(RELAY_TIMERS[i])) {
-
-        // retrieves relay index and pin
-        unsigned int relayIndex = RELAY_TIMERS[i].relayIndex;
-        unsigned int relayPin = RELAY_PINS[relayIndex];
-
-        //
-        // handles special cases first!
-        //
-        #if (ENABLE_LIGHTS_TIMER == false)
-          if (relayPin == RELAY_LIGHTS_PIN)
-            // disabled
-            continue;
-        #endif
-        #if (ENABLE_UV_FILTER_TIMER == false)
-          if (relayPin == RELAY_FILTER_UV_PIN)
-            // disabled
-            continue;
-        #endif
-        #if (ENABLE_FEEDING_TIMER == false)
-          if (relayPin == RELAY_FEEDER_PIN)
-            // disabled
-            continue;
-        #else          
-          #if (ENABLE_FEEDING == true)
-            // feeder relay behaves different on ENABLE_FEEDING mode
-            if (relayPin == RELAY_FEEDER_PIN) {
-              shouldFeed = shouldFeed || checkInRange(now, RELAY_TIMERS[i], true);
-              continue;
-            }
-          #endif
-        #endif
-
-        // checks if the relay should be on (happy day)
-        bool shouldBeOn = checkInRange(now, RELAY_TIMERS[i]) || RELAY_FORCED_TURN_ON[relayIndex];
-        
-        if (!RELAY_STATES[relayIndex] && shouldBeOn){
-          // turns on relay (should be on and is currently off)
-          setRelay(relayIndex, true, true);
-          //updateStates();
-
-        } else if (RELAY_STATES[relayIndex] && !shouldBeOn){
-          // turns off relay (should be off and is currently on)
-          setRelay(relayIndex, false, true);
-          //updateStates();
-        }
-      }
-    }
-
-    #if (ENABLE_FEEDING == true)
-      //
-      // ensures that feeding routine will be called ONE time
-      // per timer using the "_statusFeeded" semaphore!
-      //
-      if (shouldFeed){        
-        if (!_statusFeeded)
-          feed();
-      }
-      else
-        _statusFeeded = false;
-    #endif
-  }
-
-  
-  void cleanTimers() {
-    //
-    // reset all timers! 
-    //
-    for (unsigned int i = 0; i < TIMERS_SIZE; i++) {
-      RELAY_TIMERS[i].enabled = false;
-      RELAY_TIMERS[i].relayIndex = 0xFF;
-      RELAY_TIMERS[i].turnOnHour = 0x00;
-      RELAY_TIMERS[i].turnOnMinute = 0x00;
-      RELAY_TIMERS[i].turnOffHour = 0x00;
-      RELAY_TIMERS[i].turnOffMinute = 0x00;
-      RELAY_TIMERS[i].active = false;
-    }
-
-    #if (DEBUG_MODE == true) 
-      Serial.println(F("timers cleaned"));
-      printTimers();
-    #endif
-  }
-
-  unsigned int getTimersCount() {
-    //
-    // returns the number of active timers
-    //    
-    unsigned int count = 0;
-    for (unsigned int i = 0; i < TIMERS_SIZE; i++) {     
-      // for each timer, check if its active (and valid)
-      if (RELAY_TIMERS[i].active && is_valid_timer(RELAY_TIMERS[i]))
-        count++;
-    }
-
-    return count;
-  }
-
-  void enableTimer(unsigned int index) {
-    //
-    // enables timer
-    //
-    if (index >= TIMERS_SIZE || (RELAY_TIMERS[index].enabled && RELAY_TIMERS[index].active))
-      // invalid or already enabled    
       return;
+    }
+    if (_clock.lostPower() || DEBUG_RTC_ROUTINE)
+      // sets sketch compilation date and time (until next home assistant synchronization)
+      _clock.adjust(DateTime(F(__DATE__), F(__TIME__)));
+    _clockFound = true;
+    readClock();
+  #endif
+}
 
-    #if (DEBUG_MODE == true) 
-      Serial.print(F(" - Enabling timer: "));
-      Serial.println(index);    
-    #endif
+void readClock() {
+  #if (USE_RTC_CLOCK == true)
+    if (!_clockFound)
+      return;
+    const DateTime now = _clock.now();
+    if (now.isValid()) {
+      _now = now;
+      _clockValid = true;
+      _clockFailures = 0;
+    }
+    else if (_clockFailures < CLOCK_MAX_FAILURES)
+      // keeps last value until next reading
+      _clockFailures++;
+    else
+      // timers are suspended until the clock is back
+      _clockValid = false;
+  #endif
+}
 
-    RELAY_TIMERS[index].enabled = true;
-    RELAY_TIMERS[index].active = true;
-    saveTimers();
-  }
-
-
-void disableTimer(unsigned int index) {
+bool isTimeInWindow(unsigned int now, unsigned int on, unsigned int off) {
   //
-  // enables timer new timer
+  // checks if "now" is inside of the window [on, off) - all values in minutes of the day
   //
-  if (index >= TIMERS_SIZE || !RELAY_TIMERS[index].enabled)
-    // invalid or already disabled
+  //   - same day window, e.g., 07:00 to 10:00
+  //   - next day window, e.g., 20:00 to 05:00
+  //
+  if (on < off)
+    return now >= on && now < off;
+  return now >= on || now < off;
+}
+
+bool isValidTimer(const timer& t) {
+  //
+  // feeding timers ignores the turn off time
+  //
+  if (!t.active || t.relayIndex >= RELAY_SIZE)
+    return false;
+  return (ENABLE_FEEDING && t.relayIndex == RELAY_FEEDER) || t.turnOnHour != t.turnOffHour || t.turnOnMinute != t.turnOffMinute;
+}
+
+void runTimers() {
+  //
+  // checks which relays should be on. A relay with several timers is on if ANY of them is on
+  //
+  _hasTimer = 0x00;
+  _timerOn = 0x00;
+  if (!_timersEnabled || !_clockValid)
     return;
 
-  #if (DEBUG_MODE == true) 
-    Serial.print(F(" - Disabling timer: "));
-    Serial.println(index);
-  #endif
+  const unsigned int now = _now.hour() * 60U + _now.minute();
+  for (unsigned int i = 0; i < MAX_NUMBER_OF_TIMERS; i++) {
+    const timer& t = _timers[i];
+    if (!t.enabled || !isValidTimer(t))
+      continue;
+    if (t.relayIndex == RELAY_LIGHTS && !ENABLE_LIGHTS_TIMER)
+      continue;
+    if (t.relayIndex == RELAY_FILTER_UV && !ENABLE_UV_FILTER_TIMER)
+      continue;
 
-  RELAY_TIMERS[index].enabled = false;
-  RELAY_TIMERS[index].active = true;
-  saveTimers();
-}
-
-
-void deleteTimer(unsigned int index) {
-  //
-  // enables timer new timer
-  //
-  if (index >= TIMERS_SIZE || !RELAY_TIMERS[index].active)
-    return;
-
-  #if (DEBUG_MODE == true) 
-    Serial.print(F(" - Deleting timer: "));
-    Serial.println(index);    
-  #endif
-
-  RELAY_TIMERS[index].active = false;
-  saveTimers();
-  loadTimers();
-}
-
-
-bool addTimer(unsigned int relayPin, const byte& hourOn, const byte& minuteOn, 
-  const byte& hourOff, const byte& minuteOff) {
-  //
-  // adds new timer
-  //
-  unsigned int relayIndex = getRelayIndexByPin(relayPin);
-  if ((hourOn == hourOff && minuteOn == minuteOff) || relayIndex >= RELAY_SIZE) {
-    #if (DEBUG_MODE == true) 
-      Serial.print(F("ERROR creating timer: invalid parameters!"));
-    #endif
-    return false;
-  }
-
-  for (unsigned int i = 0; i < TIMERS_SIZE; i++) {
-    if (!RELAY_TIMERS[i].active){
-      // adds on first free position
-      RELAY_TIMERS[i].enabled = true;
-      RELAY_TIMERS[i].relayIndex = (byte)relayIndex;
-      RELAY_TIMERS[i].turnOnHour = hourOn;
-      RELAY_TIMERS[i].turnOnMinute = minuteOn;
-      RELAY_TIMERS[i].turnOffHour = hourOff;
-      RELAY_TIMERS[i].turnOffMinute = minuteOff;
-      RELAY_TIMERS[i].active = true;
-      
-      // save changes
-      saveTimers();
-
-      #if (DEBUG_MODE == true) 
-        // debug only
-        Serial.print(F("new timer created "));
-        printTimer(RELAY_TIMERS[i], i);
-      #endif
-      return true;
+    const unsigned int on = t.turnOnHour * 60U + t.turnOnMinute;
+    if (ENABLE_FEEDING && t.relayIndex == RELAY_FEEDER) {
+      const uint32_t minute = _now.unixtime() / 60;
+      if (ENABLE_FEEDING_TIMER && _feedingTimersEnabled && _mode == MODE_RUNNING && now == on && minute != _lastFeedMinute) {
+        _lastFeedMinute = minute;
+        feed();
+      }
+      continue;
     }
-  }  
 
-  #if (DEBUG_MODE == true) 
-    Serial.print(F("could not save timer: no free space!"));
-  #endif
-  return false;
+    bitSet(_hasTimer, t.relayIndex);
+    if (isTimeInWindow(now, on, t.turnOffHour * 60U + t.turnOffMinute))
+      bitSet(_timerOn, t.relayIndex);
+  }
 }
 
+void cleanTimers() {
+  memset(_timers, 0, sizeof(_timers));
+}
 
-bool updateTimer(unsigned int timerId, const byte& hourOn, const byte& minuteOn, 
-  const byte& hourOff, const byte& minuteOff) {
-  //
-  // updates the specified timer
-  //
-  if (timerId >= TIMERS_SIZE || (hourOn == hourOff && minuteOn == minuteOff)){
-    #if (DEBUG_MODE == true) 
-      Serial.print(F("ERROR updating timer: invalid parameters!"));
-    #endif
+bool setTimerEnabled(unsigned int index, bool enabled) {
+  if (index >= MAX_NUMBER_OF_TIMERS || !_timers[index].active)
     return false;
-  }
-
-  #if (DEBUG_MODE == true) 
-    Serial.print(F("updating timer - id: "));
-    Serial.println(timerId);
-  
-    Serial.print(F("before "));
-    printTimer(RELAY_TIMERS[timerId], timerId);
-  #endif
-
-  RELAY_TIMERS[timerId].enabled = true;
-  RELAY_TIMERS[timerId].turnOnHour = hourOn;
-  RELAY_TIMERS[timerId].turnOnMinute = minuteOn;
-  RELAY_TIMERS[timerId].turnOffHour = hourOff;
-  RELAY_TIMERS[timerId].turnOffMinute = minuteOff;
-  RELAY_TIMERS[timerId].active = true;
+  _timers[index].enabled = enabled;
   saveTimers();
-
-  #if (DEBUG_MODE == true) 
-    Serial.print(F("after "));
-    printTimer(RELAY_TIMERS[timerId], timerId);
-  #endif
-
   return true;
 }
 
-#if (DEBUG_MODE == true)
-    //
-    // debug only code
-    //
+bool deleteTimer(unsigned int index) {
+  //
+  // frees the timer position: ids of the others timers do not change
+  //
+  if (index >= MAX_NUMBER_OF_TIMERS || !_timers[index].active)
+    return false;
+  _timers[index].active = false;
+  _timers[index].enabled = false;
+  saveTimers();
+  return true;
+}
 
-    void printTimers(){
-      //
-      // print all timers
-      //
-      for(unsigned int i = 0; i < TIMERS_SIZE; i++) {
-        if (RELAY_TIMERS[i].active && is_valid_timer(RELAY_TIMERS[i]))
-          printTimer(RELAY_TIMERS[i], i);
-      }
+bool addTimer(byte relay, unsigned int hourOn, unsigned int minuteOn, unsigned int hourOff, unsigned int minuteOff) {
+  //
+  // adds a new timer on first free position
+  //
+  if (hourOn > 23 || hourOff > 23 || minuteOn > 59 || minuteOff > 59)
+    return false;
+  const timer t = {true, true, relay, (byte)hourOn, (byte)minuteOn, (byte)hourOff, (byte)minuteOff};
+  if (!isValidTimer(t))
+    return false;
+
+  for (unsigned int i = 0; i < MAX_NUMBER_OF_TIMERS; i++) {
+    if (!_timers[i].active) {
+      _timers[i] = t;
+      saveTimers();
+      return true;
     }
+  }
+  // no free space
+  return false;
+}
 
-    void printTimer(const timer& timer, const unsigned int& idx){
-      //
-      // print timers
-      //
-      unsigned int relayPin = 0;
-      String relayName = String(TEXT_UNKNOW);
-      if (timer.relayIndex < RELAY_SIZE){
-          relayPin = RELAY_PINS[timer.relayIndex];
-          relayName = getRelayNameByPin(relayPin);
-      }
-      Serial.print(F(" - timer id: "));
-      Serial.print(idx);
-      Serial.print(F(" ["));
-      Serial.print(timer.enabled ? F("on") :  F("off"));
-      Serial.print(F("], relay: "));
-      Serial.print(relayName);
-      Serial.print(F("[idx: "));
-      Serial.print((unsigned int)timer.relayIndex);
-      Serial.print(F(", pin: "));
-      Serial.print(relayPin);
-      Serial.print(F("], timer on: "));
-      Serial.print((unsigned int)timer.turnOnHour);
-      Serial.print(F(":"));
-      Serial.print((unsigned int)timer.turnOnMinute);
-      if (!ENABLE_FEEDING || relayPin != RELAY_FEEDER_PIN){
-        Serial.print(F(", timer off: "));
-        Serial.print((unsigned int)timer.turnOffHour);
-        Serial.print(F(":"));
-        Serial.println((unsigned int)timer.turnOffMinute);
-      }
-    }
-
-  #endif
-
-#endif
+bool updateTimer(unsigned int index, unsigned int hourOn, unsigned int minuteOn, unsigned int hourOff, unsigned int minuteOff) {
+  if (index >= MAX_NUMBER_OF_TIMERS || hourOn > 23 || hourOff > 23 || minuteOn > 59 || minuteOff > 59)
+    return false;
+  // relay does not change
+  timer t = _timers[index];
+  t.enabled = true;
+  t.turnOnHour = hourOn;
+  t.turnOnMinute = minuteOn;
+  t.turnOffHour = hourOff;
+  t.turnOffMinute = minuteOff;
+  if (!isValidTimer(t))
+    return false;
+  _timers[index] = t;
+  saveTimers();
+  return true;
+}
 
 //--------------------------------------------------------------------------------------------------
 //
-// alarms
+// configurations (EEPROM)
 //
 //--------------------------------------------------------------------------------------------------
-#if (ENABLE_SENSOR_ALARMS == true)
-  
-  void handleAlarms()
-  {
-    //
-    // Take sensor alarm actions: changes states realys in proper response!!
-    //
-    if(_status >= STATUS_CYCLE_OFF) 
-      // nothing to do: relays disabled or aquarioino turned off
+
+void loadConfigurations() {
+  //
+  // loads configurations from EEPROM (or default values)
+  //
+  loadDefaultConfigurations();
+
+  #if (USE_EEPROM == true)
+    if (EEPROM.read(EEPROM_START_ADDRESS) != EEPROM_START_CHECK) {
+      // first execution
+      saveConfigurations();
       return;
-    
-    #if (USE_WATER_LEVEL_SENSORS == true)
-      //
-      // water reposition (due to evaporation)
-      // sump pump water level opened (false) -> alarm sump water level is low (true)
-      //
-      _waterSumpLevelLow = !digitalRead(SUMP_WATER_LOW_LEVEL_SENSOR_PIN); 
-    #else
-      _waterSumpLevelLow = false;
-    #endif
-
-    #if (DEBUG_MODE == true) 
-      Serial.println(F("low water level at sump sensor - turning on water reposition pump (fresh water in)"));
-    #endif
-    
-    #if (USE_RELAYS == true) 
-      //the  water level on aquarium is low: turn on water reposition 
-      // pump (i.e., push some new water into aquarium)
-      setRelay(RELAY_WATER_REPOSITION_PUMP_PIN, _waterSumpLevelLow);
-    #endif
-
-    #if (USE_WATER_TEMPERATURE_SENSOR == true)
-      //
-      // high temperature alarm!
-      // set pin=LOW to turn on relay
-      // if high temp (true) -> turn on cooler, turn of heater -> set cooler pin LOW, set heater pin HIGH 
-      //
-      bool highTemp = _measuredWaterTemperature.value > _alarmBoundWaterTemperatureMax;      
-    #else
-      bool highTemp = false;
-    #endif
-    
-    #if (DEBUG_MODE == true) 
-      Serial.println(F("high temperature - turning on cooler fan and turning off heater"));
-    #endif
-
-    #if (USE_RELAYS == true)     
-      // too hot: turns on cooler and turns off heater
-      setRelay(RELAY_COOLER_FAN_PIN, highTemp);
-      setRelay(RELAY_HEATER_PIN, !highTemp);
-    #endif
-  }
-
-  void showAlarms() {
-    //
-    // shows alarms (second LCD display line)
-    //
-    if (_status < STATUS_CYCLE_OFF ) {
-
-        #if (DEBUG_MODE == true)  
-        // display alarms (in priority order)  
-        if (_waterSumpLevelLow && USE_WATER_LEVEL_SENSORS) {
-          // low level alarm
-          Serial.print(F("ALARM: low water level: "));
-        }
-        else if (_measuredWaterTemperature.value > _alarmBoundWaterTemperatureMax) {
-          // temperature alarms: high
-          Serial.print(F("ALARM: high water temperature: "));
-          printMeasure(_measuredWaterTemperature);
-        }
-        else if (_measuredWaterTemperature.value < _alarmBoundWaterTemperatureMin) {
-          // temperature alarms: low
-          Serial.print(F("ALARM: low water temperature: "));
-          printMeasure(_measuredWaterTemperature);
-        }
-        else if (_measuredWaterPh.value < _alarmBoundWaterPhMin) {
-          // pH alarms: low
-          Serial.print(F("ALARM: low pH: "));
-          printMeasure(_measuredWaterPh);
-        }  
-        else if (_measuredWaterPh.value > _alarmBoundWaterPhMax) {
-          // pH alarms: high
-          Serial.print(F("ALARM: high pH: "));
-          printMeasure(_measuredWaterPh);
-        }
-      #endif
-
-      #if (USE_LCD_DISPLAY == true)  
-        _lcd.setCursor(0, 1);
-        // display alarms (in priority order)  
-        if (_waterSumpLevelLow && USE_WATER_LEVEL_SENSORS) {
-          // low level alarm
-          _lcd.print(TEXT_ALARM_LOW_WATER_LEVEL);
-        }
-        else if (_measuredWaterTemperature.value > _alarmBoundWaterTemperatureMax) {
-          // temperature alarms: high
-          _lcd.print(TEXT_ALARM_HIGH_TEMPERATURE);
-          _lcd.print(_measuredWaterTemperature.value);
-          _lcd.print(F("C"));
-        }
-        else if (_measuredWaterTemperature.value < _alarmBoundWaterTemperatureMin) {
-          // temperature alarms: low
-          _lcd.print(TEXT_ALARM_LOW_TEMPERATURE);
-          _lcd.print(_measuredWaterTemperature.value);
-          _lcd.print(F("C"));
-        }
-        else if (_measuredWaterPh.value < _alarmBoundWaterPhMin) {
-          // pH alarms: low
-          _lcd.print(TEXT_ALARM_LOW_PH);
-          _lcd.print(_measuredWaterPh.value);
-        }  
-        else if (_measuredWaterPh.value > _alarmBoundWaterPhMax) {
-          // pH alarms: high
-          _lcd.print(TEXT_ALARM_HIGH_PH);
-          _lcd.print(_measuredWaterPh.value);
-        }
-      #endif
-    
-      delay(100);
-    }
-  }
-#endif
-//--------------------------------------------------------------------------------------------------
-//
-// aquarium maintenance routines (PWC, manual cleaning)
-//
-//--------------------------------------------------------------------------------------------------
-void runWaterParcialChangeRoutine() {
-  //
-  // Auto Water Parcial Change
-  //
-  delay(1000);
-  #if (USE_LCD_DISPLAY)
-    _lcd.setCursor(0, 0);
-    _lcd.print(TEXT_PWC_STARTING);
-    delay(1000);  
-  #endif 
-  
-  if (!setAquariumState(STATUS_CODE_EXECUTION_WATER_PARTIAL_CHANGE_ROUTINE))
-    // error setting state
-    return; 
-
-  //
-  // step 1 - drain dirty water (turn on drain pump - see docs above)
-  //
-  #if (DEBUG_MODE == true)
-    Serial.println(TEXT_DRAINING_WATER);
-  #endif 
-  
-  #if (USE_LCD_DISPLAY == true)
-    _lcd.setCursor(0, 1);
-    _lcd.print(TEXT_DRAINING_WATER);
-    delay(500);
-  #endif 
-
-  #if (USE_RELAYS == true)
-    // turn off all (keep only lights on)
-    unsigned int light_index = getRelayIndexByPin(RELAY_LIGHTS_PIN);
-    setAllRelays(false, light_index, true); 
-    delay(1000);
-
-    setRelay(RELAY_DRAIN_PUMP_PIN, true);
-    while (digitalRead(DRAIN_WATER_LOW_LEVEL_SENSOR_PIN)) {
-      // while not reach drain level low => keep draining dirty water
-      delay(500);
     }
 
-    // turn off drain pump (water is at low drained level) 
-    setRelay(RELAY_DRAIN_PUMP_PIN, false);
-    delay(1000);
-  
-    // ensures low water level at sump pump!
-    setRelay(RELAY_SUMP_PUMP_PIN, true);
-    while (digitalRead(DRAIN_WATER_LOW_LEVEL_SENSOR_PIN)) {
-      // while not reach sump level low => keep sump pump on
-      delay(500);
-    }
-    delay(1000);
+    const byte flags = EEPROM.read(EEPROM_FLAGS_ADDRESS);
+    _timersEnabled = USE_STANDALONE_TIMERS && bitRead(flags, EEPROM_FLAG_TIMERS_ENABLED_BIT);
+    _feedingTimersEnabled = bitRead(flags, EEPROM_FLAG_FEEDER_TIMERS_ENABLED_BIT);
 
-    // turn of sump pump (sump is at low level)
-    setRelay(RELAY_SUMP_PUMP_PIN, false);  
-    delay(1000);
-  #endif
-  
-  //
-  // step 2 - fills fresh water (turn on reposition pump)
-  //
-  #if (DEBUG_MODE == true)
-    Serial.println(TEXT_DRAINING_WATER);
-  #endif 
-
-  #if (USE_LCD_DISPLAY == true)
-    _lcd.setCursor(0, 1);
-    _lcd.print(TEXT_REPLACING_WATER);
-    delay(1000);
-  #endif 
-  
-  #if (USE_RELAYS == true)
-    setRelay(RELAY_WATER_REPOSITION_PUMP_PIN, true);
-    while (!digitalRead(SUMP_WATER_LOW_LEVEL_SENSOR_PIN)) {
-      // while not reach sump level high => keep reposition pump on
-      delay(500);
+    float bounds[4];
+    EEPROM.get(EEPROM_ALARM_BOUNDS_ADDRESS, bounds);
+    if (bounds[0] > bounds[1] && bounds[2] > bounds[3] && bounds[0] <= TEMP_MAX && bounds[1] >= TEMP_MIN && bounds[2] <= PH_MAX && bounds[3] >= PH_MIN) {
+      // otherwise, corrupted data (also NaN): keeps the default values
+      _temperatureMax = bounds[0];
+      _temperatureMin = bounds[1];
+      _phMax = bounds[2];
+      _phMin = bounds[3];
     }
 
-    // turn of reposition pump (water flows to sump)
-    setRelay(RELAY_WATER_REPOSITION_PUMP_PIN, false);
-    delay(1000);
-  #endif
+    const byte turns = EEPROM.read(EEPROM_FEEDER_TURNS_ADDRESS);
+    if (turns >= 1 && turns <= FEEDER_TURNS_MAX)
+      _feederTurns = turns;
 
-  //
-  // ensures sump water level, WITH sump pump on
-  //
-  #if (DEBUG_MODE == true)
-    Serial.println(TEXT_CHECKING);
-  #endif 
-
-  #if (USE_LCD_DISPLAY == true)
-    _lcd.setCursor(0, 1);
-    _lcd.print(TEXT_CHECKING);
-    delay(1000);
-  #endif   
-
-  #if (USE_RELAYS == true)
-    // turn on sump pump again (running water on sump)
-    setRelay(RELAY_SUMP_PUMP_PIN, true);
-    // wait some time to sump pump remove some water
-    delay(8000);
-    
-    while (!digitalRead(SUMP_WATER_LOW_LEVEL_SENSOR_PIN)) {
-      // keep adding water util its ok with the sump pump turned on
-      setRelay(RELAY_WATER_REPOSITION_PUMP_PIN, true);
-      delay(500);
-    }
-
-    // turn off both pumps
-    setRelay(RELAY_WATER_REPOSITION_PUMP_PIN, false);
-    setRelay(RELAY_DRAIN_PUMP_PIN, false);
-  #endif
-
-  #if (DEBUG_MODE == true)
-    Serial.println(TEXT_PWC_FINISHED);
-  #endif 
-
-  #if (USE_LCD_DISPLAY == true)
-    _lcd.setCursor(0, 1);
-    _lcd.print(TEXT_PWC_FINISHED);
-    delay(5000);
-  #endif
-  
-  // restart the display cycle
-  restart();
-}
-
-
-void runManualCleaning() {
-  //
-  // manual cleaning: stop all until reset
-  //
-  delay(1000);
-  
-  #if (USE_LCD_DISPLAY == true)
-    _lcd.setCursor(0, 0);
-    _lcd.print(TEXT_MANUAL_CLEANING);
-    delay(1000);
-  #endif  
-  
-  if (!setAquariumState(STATUS_CODE_MANUAL_CLEANING))
-    // error on changing aquarium state
-    return; 
-  
-  #if (USE_RELAYS == true)
-    // turn off all relays (only lights relay keeps on)
-    unsigned int light_index = getRelayIndexByPin(RELAY_LIGHTS_PIN);
-    setAllRelays(false, light_index, true);
-    delay(1000);    
+    if (!loadTimers())
+      loadDefaultTimers();
   #endif
 }
 
-void turnOff() {
+void saveConfigurations() {
   //
-  // turns off aquarioino
+  // saves configurations on EEPROM (only changed bytes are written)
   //
-  delay(1000);  
+  #if (USE_EEPROM == true)
+    byte flags = 0x00;
+    bitWrite(flags, EEPROM_FLAG_TIMERS_ENABLED_BIT, _timersEnabled);
+    bitWrite(flags, EEPROM_FLAG_FEEDER_TIMERS_ENABLED_BIT, _feedingTimersEnabled);
+    EEPROM.update(EEPROM_FLAGS_ADDRESS, flags);
 
-  #if (USE_LCD_DISPLAY == true)
-    _lcd.setCursor(0, 0);
-    _lcd.print(TEXT_TURN_OFF);  
-    delay(1000);  
-  #endif
-  
-  // set status OFF  
-  if (!setAquariumState(STATUS_CODE_TURNED_OFF))
-    // error on changing aquarium state
-    return; 
-
-  #if (USE_RELAYS == true)  
-    for(unsigned int i = 0; i < RELAY_SIZE; i++)
-      RELAY_FORCED_TURN_ON[i] = false;
-
-    // turn off all relays (only lights relay keeps on)
-    unsigned int light_index = getRelayIndexByPin(RELAY_LIGHTS_PIN);
-    setAllRelays(false, light_index, true);
-    delay(1000);
+    const float bounds[4] = {_temperatureMax, _temperatureMin, _phMax, _phMin};
+    EEPROM.put(EEPROM_ALARM_BOUNDS_ADDRESS, bounds);
+    EEPROM.update(EEPROM_FEEDER_TURNS_ADDRESS, _feederTurns);
+    saveBlockedPumps();
+    saveTimers();
+    // must be the last one: a power loss while saving should not validate garbage
+    EEPROM.update(EEPROM_START_ADDRESS, EEPROM_START_CHECK);
   #endif
 }
 
-
-void restart() {
+void saveBlockedPumps() {
   //
-  // restarts aquarium
+  // one bit for each relay (only writes on changes)
   //
-  delay(1000);
-  setAquariumState(STATUS_CYCLE_START);
-  
-  #if (USE_LCD_DISPLAY == true)
-    _lcd.clear();
-    _lcd.setCursor(0, 0);
-    _lcd.print(TEXT_TURN_STARTING);
-    delay(1000);
+  #if (USE_EEPROM == true)
+    byte blocked = 0x00;
+    for (byte i = 0; i < RELAY_SIZE; i++)
+      bitWrite(blocked, i, _pumpBlocked[i]);
+    EEPROM.update(EEPROM_BLOCKED_PUMPS_ADDRESS, blocked);
   #endif
-  
-  #if (USE_RELAYS == true)    
-    //
-    // default: turn on heater, lights and sump pump!
-    //
-    setRelay(RELAY_HEATER_PIN, true);
-    setRelay(RELAY_LIGHTS_PIN, true);
-    setRelay(RELAY_SUMP_PUMP_PIN, true);
-    setRelay(RELAY_FILTER_UV_PIN, false);
-    setRelay(RELAY_DRAIN_PUMP_PIN, false);    
-    setRelay(RELAY_COOLER_FAN_PIN, false);
-    setRelay(RELAY_WATER_REPOSITION_PUMP_PIN, false);  
-    #if (ENABLE_FEEDING == true)
-      digitalWrite(RELAY_FEEDER_PIN, HIGH);      
-    #else
-      setRelay(RELAY_FEEDER_PIN, false); 
-    #endif
-    delay(100);    
+}
+
+void loadBlockedPumps() {
+  #if (USE_EEPROM == true)
+    const byte blocked = EEPROM.read(EEPROM_BLOCKED_PUMPS_ADDRESS);
+    for (byte i = 0; i < RELAY_SIZE; i++)
+      _pumpBlocked[i] = bitRead(blocked, i);
+  #endif
+}
+
+bool loadTimers() {
+  //
+  // loads timers from EEPROM, returns false for corrupted data
+  //
+  #if (USE_EEPROM == true)
+    unsigned int address = EEPROM_TIMERS_ADDRESS;
+    const byte size = EEPROM.read(address++);
+    if (size > MAX_NUMBER_OF_TIMERS)
+      return false;
+
+    cleanTimers();
+    for (byte i = 0; i < size; i++) {
+      // relay "bit 7" is the "enabled" state
+      const byte relay = EEPROM.read(address++);
+      timer& t = _timers[i];
+      t.enabled = bitRead(relay, 7);
+      t.relayIndex = relay & 0x7F;
+      t.turnOnHour = EEPROM.read(address++);
+      t.turnOnMinute = EEPROM.read(address++);
+      t.turnOffHour = EEPROM.read(address++);
+      t.turnOffMinute = EEPROM.read(address++);
+      // free positions are saved with an invalid relay
+      t.active = (t.relayIndex < RELAY_SIZE && t.turnOnHour < 24 && t.turnOffHour < 24 && t.turnOnMinute < 60 && t.turnOffMinute < 60);
+    }
+  #endif
+  return true;
+}
+
+void saveTimers() {
+  //
+  // saves timers on EEPROM. Free positions are also saved, in order to keep the timers ids after a restart
+  //
+  #if (USE_EEPROM == true)
+    byte size = 0;
+    for (unsigned int i = 0; i < MAX_NUMBER_OF_TIMERS; i++)
+      if (_timers[i].active)
+        size = i + 1;
+
+    unsigned int address = EEPROM_TIMERS_ADDRESS;
+    EEPROM.update(address++, size);
+    for (byte i = 0; i < size; i++) {
+      const timer& t = _timers[i];
+      byte relay = (t.active ? t.relayIndex : 0x7F);
+      bitWrite(relay, 7, t.enabled);
+      EEPROM.update(address++, relay);
+      EEPROM.update(address++, t.turnOnHour);
+      EEPROM.update(address++, t.turnOnMinute);
+      EEPROM.update(address++, t.turnOffHour);
+      EEPROM.update(address++, t.turnOffMinute);
+    }
+  #endif
+}
+
+void loadDefaultConfigurations() {
+  _timersEnabled = USE_STANDALONE_TIMERS;
+  _feedingTimersEnabled = ENABLE_FEEDING_TIMER;
+  _temperatureMax = DEFAULT_ALARM_BOUND_TEMP_MAX;
+  _temperatureMin = DEFAULT_ALARM_BOUND_TEMP_MIN;
+  _phMax = DEFAULT_ALARM_BOUND_PH_MAX;
+  _phMin = DEFAULT_ALARM_BOUND_PH_MIN;
+  _feederTurns = FEEDER_TURNS;
+  loadDefaultTimers();
+}
+
+void loadDefaultTimers() {
+  cleanTimers();
+  _timers[0] = {true, true, RELAY_LIGHTS, DEFAULT_TIMER_LIGHT_ON, 0, DEFAULT_TIMER_LIGHT_OFF, 0};
+  _timers[1] = {true, true, RELAY_FILTER_UV, DEFAULT_TIMER_UV_ON, 0, DEFAULT_TIMER_UV_OFF, 0};
+  #if (ENABLE_FEEDING == true)
+    _timers[2] = {true, true, RELAY_FEEDER, DEFAULT_TIMER_FEED_1, 0, 0, 0};
+    _timers[3] = {true, true, RELAY_FEEDER, DEFAULT_TIMER_FEED_2, 0, 0, 0};
+    _timers[4] = {true, true, RELAY_FEEDER, DEFAULT_TIMER_FEED_3, 0, 0, 0};
   #endif
 }
 
@@ -3009,534 +2083,660 @@ void restart() {
 //
 //--------------------------------------------------------------------------------------------------
 #if (USE_HOME_ASSISTANT == true)
-  
-  void sendMqttAviability() {
+
+  #define NUMBER_STEP 0.1
+  #define MQTT_ENTITIES 32                         // maximum number of home assistant entities (30 in use)
+
+  byte _mac[] = {0xF0, 0x24, 0xAF, 0xE6, 0x32, 0xA4};
+  EthernetClient client;
+  HADevice device(_mac, sizeof(_mac));
+  HAMqtt mqtt(client, device, MQTT_ENTITIES);
+  bool _networkReady = false;
+  Task _networkTask = {NETWORK_RETRY_TIME, 0, false};
+  Task _availabilityTask = {MQTT_AVAILABILITY_TIME, 0, false};
+  Task _publishTask = {CLOCK_TIME, 0, false};
+  bool _publishTexts = true;                       // text sensors must be (re)published after each connection
+  char _command[64] = "";                          // last command received on MQTT_COMMAND_TOPIC (waiting for execution)
+
+  // sensors
+  HASensor sensorState("aquarioino_state_sensor");
+  HASensor sensorAlarm("aquarioino_alarm_sensor");
+  HASensor sensorWeatherForecast("aquarioino_weather_forecast_sensor");
+  HASensorNumber sensorWaterTemp("aquarioino_water_temperature_sensor", HASensorNumber::PrecisionP1);
+  HASensorNumber sensorWaterPh("aquarioino_water_ph_sensor", HASensorNumber::PrecisionP1);
+  HASensorNumber sensorAirTemp("aquarioino_air_temperature_sensor", HASensorNumber::PrecisionP1);
+  HASensorNumber sensorAirHumidity("aquarioino_air_humidity_sensor", HASensorNumber::PrecisionP0);
+  HASensorNumber sensorAirPressure("aquarioino_air_pressure_sensor", HASensorNumber::PrecisionP0);
+  HABinarySensor sensorDrainLevel("aquarioino_drain_low_level_sensor");
+  HABinarySensor sensorSumpLevel("aquarioino_sump_low_level_sensor");
+
+  // switches
+  HALight chkLightSwitch("aquarioino_lights");
+  HASwitch chkFilterSwitch("aquarioino_uv_filter_switch");
+  HASwitch chkHeaterSwitch("aquarioino_heater_switch");
+  HASwitch chkCoolerSwitch("aquarioino_cooler_switch");
+  HASwitch chkSumpSwitch("aquarioino_sump_pump_switch");
+  HASwitch chkDrainSwitch("aquarioino_drain_pump_switch");
+  HASwitch chkRepositionSwitch("aquarioino_reposition_pump_switch");
+  HASwitch chkTimersSwitch("aquarioino_timers_switch");
+  HASwitch chkFeederTimersSwitch("aquarioino_feeder_timers_switch");
+
+  // buttons
+  HAButton btnTurnOff("aquarioino_turn_off_button");
+  HAButton btnRestart("aquarioino_restart_button");
+  HAButton btnManualCleaning("aquarioino_manual_cleaning_button");
+  HAButton btnStartPWC("aquarioino_pwc_button");
+  HAButton btnFeed("aquarioino_feed_button");
+  HAButton btnSave("aquarioino_save_button");
+
+  // parameters
+  HANumber lblTemperatureMax("aquarioino_temperature_max", HANumber::PrecisionP1);
+  HANumber lblTemperatureMin("aquarioino_temperature_min", HANumber::PrecisionP1);
+  HANumber lblPhMax("aquarioino_ph_max", HANumber::PrecisionP1);
+  HANumber lblPhMin("aquarioino_ph_min", HANumber::PrecisionP1);
+  HANumber lblFeederTurns("aquarioino_feeder_turns", HANumber::PrecisionP0);
+
+  void setupSwitch(HASwitch& entity, const char* name) {
+    entity.setName(name);
+    entity.onCommand(onSwitchCommand);
+  }
+
+  void setupButton(HAButton& entity, const char* name) {
+    entity.setName(name);
+    entity.onCommand(onButtonCommand);
+  }
+
+  void setupNumber(HANumber& entity, const char* name, float min, float max, float step) {
+    entity.setName(name);
+    entity.setMin(min);
+    entity.setMax(max);
+    entity.setStep(step);
+    entity.onCommand(onNumberChange);
+  }
+
+  void setupSensor(HASensor& entity, const char* name, const char* deviceClass, const char* unit) {
+    entity.setName(name);
+    if (deviceClass)
+      entity.setDeviceClass(deviceClass);
+    if (unit)
+      entity.setUnitOfMeasurement(unit);
+  }
+
+  void setupHomeAssistant() {
     //
-    // Sends aviability message (MQTT)
+    // MQTT initialization
     //
-    if ((millis() - _lastAvailabilityTime) > MQTT_AVAILABILITY_TIME) {
-        // all sensor at same time!
+    // remark: the topics prefix must be set before "enableSharedAvailability"
+    mqtt.setDiscoveryPrefix(MQTT_DISCOVERY_TOPIC);
+    mqtt.setDataPrefix(MQTT_STATES_TOPIC);
+    mqtt.onMessage(onMessage);
+    mqtt.onConnected(onConnected);
+
+    device.setName("aquarioino");
+    device.setSoftwareVersion("2.1.0");
+    device.setManufacturer("Jorge");
+    device.enableSharedAvailability();
+    device.enableLastWill();
+    device.setAvailability(true);
+
+    setupSensor(sensorState, "Tank State", nullptr, nullptr);
+    setupSensor(sensorAlarm, "Tank Alarm", nullptr, nullptr);
+    setupSensor(sensorWeatherForecast, "Weather Forecast", nullptr, nullptr);
+    setupSensor(sensorWaterTemp, "Tank Water Temperature", "temperature", "°C");
+    setupSensor(sensorWaterPh, "Tank pH", nullptr, "pH");
+    setupSensor(sensorAirTemp, "Air Temperature", "temperature", "°C");
+    setupSensor(sensorAirHumidity, "Humidity", "humidity", "%");
+    setupSensor(sensorAirPressure, "Atmospheric Pressure", "atmospheric_pressure", "hPa");
+    sensorDrainLevel.setName("Tank Low Water Level");
+    sensorDrainLevel.setDeviceClass("problem");
+    sensorSumpLevel.setName("Sump Low Water Level");
+    sensorSumpLevel.setDeviceClass("problem");
+
+    chkLightSwitch.setName("Tank Light");
+    chkLightSwitch.onStateCommand(onLightStateCommand);
+    setupSwitch(chkFilterSwitch, "Tank UV Filter");
+    setupSwitch(chkHeaterSwitch, "Tank Heater");
+    setupSwitch(chkCoolerSwitch, "Tank Cooler");
+    setupSwitch(chkSumpSwitch, "Tank Sump Pump");
+    setupSwitch(chkDrainSwitch, "Tank Drain Pump");
+    setupSwitch(chkRepositionSwitch, "Tank Water Reposition Pump");
+    setupSwitch(chkTimersSwitch, "Tank Timers");
+    setupSwitch(chkFeederTimersSwitch, "Tank Feeder");
+
+    setupButton(btnTurnOff, "Tank Turn Off");
+    setupButton(btnRestart, "Tank Restart");
+    setupButton(btnManualCleaning, "Tank Manual Cleaning");
+    setupButton(btnStartPWC, "Tank PWC");
+    setupButton(btnFeed, "Tank Feed");
+    setupButton(btnSave, "Save Tank Setup");
+
+    setupNumber(lblTemperatureMax, "Tank Temperature Max", TEMP_MIN, TEMP_MAX, NUMBER_STEP);
+    setupNumber(lblTemperatureMin, "Tank Temperature Min", TEMP_MIN, TEMP_MAX, NUMBER_STEP);
+    setupNumber(lblPhMax, "Tank pH Max", PH_MIN, PH_MAX, NUMBER_STEP);
+    setupNumber(lblPhMin, "Tank pH Min", PH_MIN, PH_MAX, NUMBER_STEP);
+    setupNumber(lblFeederTurns, "Tank Feeder Turns", 1, FEEDER_TURNS_MAX, 1);
+  }
+
+  bool connectNetwork() {
+    //
+    // starts the ethernet module and gets an ip address (DHCP)
+    //
+    Ethernet.init(ETHERNETMODULE_PIN_CS);
+    #if (USE_ETHERNET_ENC28J60 == true)
+      if (Ethernet.hardwareStatus() == EthernetNoHardware)
+        // [IMPORTANT] the library waits forever for a missing ENC28J60 module!
+        return false;
+    #endif
+    if (Ethernet.begin(_mac, NETWORK_DHCP_TIMEOUT, NETWORK_CONNECT_TIMEOUT) == 0)
+      return false;
+
+    client.setConnectionTimeout(NETWORK_CONNECT_TIMEOUT);
+    mqtt.begin(MQTT_BROKER_ADDRESS, MQTT_BROKER_PORT, MQTT_USERNAME, MQTT_PASSWORD);
+    #if (DEBUG_MODE == true)
+      Serial.print(F("ethernet connected: "));
+      Serial.println(Ethernet.localIP());
+    #endif
+    return true;
+  }
+
+  void handleNetwork() {
+    //
+    // keeps ethernet and MQTT connections alive
+    //
+    // connecting is the only slow operation (up to some seconds): it is delayed while a pump that may flood
+    // the house is running
+    //
+    const bool canWait = !_relayOn[RELAY_DRAIN] && !_relayOn[RELAY_REPOSITION];
+
+    if (!_networkReady) {
+      if (!canWait || !_networkTask.due())
+        return;
+      _networkReady = connectNetwork();
+      if (!_networkReady)
+        return;
+      // connects to the broker right now
+      _networkTask.started = false;
+    }
+
+    // renewing the ip address also may take some seconds
+    if (canWait && Ethernet.maintain() == DHCP_REBIND_FAILED) {
+      // DHCP server is off: starts again later, instead of trying (and waiting) on every loop
+      _networkReady = false;
+      _networkTask.started = true;
+      _networkTask.last = millis();
+      return;
+    }
+    if (!mqtt.isConnected() && (!canWait || !_networkTask.due()))
+      return;
+    mqtt.loop();
+
+    if (_command[0] != '\0') {
+      // commands are executed here (and not on MQTT callback): publishing inside of the callback overwrites
+      // the message that is being processed
+      const bool success = executeMqttCommand(_command);
+      #if (DEBUG_MODE == true)
+        Serial.print(F("mqtt command: "));
+        Serial.println(success ? F("ok") : F("invalid"));
+      #else
+        (void)success;
+      #endif
+      _command[0] = '\0';
+    }
+
+    if (mqtt.isConnected() && _publishTask.due()) {
+      if (_availabilityTask.due())
         device.setAvailability(true);
-        // sensorState.setAvailability(!sensorState.isOnline());
-        _lastAvailabilityTime = millis();
+      publishStates();
     }
   }
 
   void onConnected() {
     //
-    // connection to MQTT broker connection is established
+    // connection to MQTT broker is established
     //
     mqtt.subscribe(MQTT_COMMAND_TOPIC);
-    delay(100);
-    
     mqtt.subscribe(MQTT_TIME_SYNC_TOPIC);
-    delay(100);
-
-    #if (DEBUG_MODE)
-    Serial.println(F("Home assistant connected"));
-    #endif
+    _publishTexts = true;
   }
 
   void onMessage(const char* topic, const uint8_t* payload, uint16_t length) {
     //
-    // device receives an MQTT message
+    // device receives an MQTT message (remark: payload is not a null-terminated string)
     //
-    if (strcmp(topic, MQTT_TIME_SYNC_TOPIC) == 0) {  
-      //
-      // Date & time synchronization message from home assistant      
-      // topic: ha/datetime
-      // message format: "dd MM yyyy hh mm ss"
-      //
-      synchronizeTime(String((const char*)payload));
+    const bool isCommand = (strcmp(topic, MQTT_COMMAND_TOPIC) == 0);
+    if (!isCommand && strcmp(topic, MQTT_TIME_SYNC_TOPIC) != 0)
       return;
-    }
 
-    if (strcmp(topic, MQTT_COMMAND_TOPIC) == 0) {
-      //
-      // commmand topic message
-      // topic: aquarioino/cmd
-      //
-      executeMqttCommand(String((const char*)payload));
+    char message[sizeof(_command)];
+    if (length >= sizeof(message))
       return;
-    }
+    memcpy(message, payload, length);
+    message[length] = '\0';
+
+    if (isCommand)
+      strcpy(_command, message);
+    else
+      synchronizeTime(message);
   }
 
   void onLightStateCommand(bool state, HALight* sender) {
-    //
-    // MQTT light state handler
-    //    
-    if (sender == &chkLightSwitch){
-      setRelay(RELAY_LIGHTS_PIN, state, false, true);
-    }
+    (void)sender;
+    setOverride(RELAY_LIGHTS, state);
   }
 
-  void onSwitchCommand(bool state, HASwitch* sender){
+  void onSwitchCommand(bool state, HASwitch* sender) {
     //
-    // MQTT switches handler
-    //    
+    // MQTT switches handler: new states are reported by "publishStates"
+    //
     if (sender == &chkFilterSwitch)
-      setRelay(RELAY_FILTER_UV_PIN, state, false, true);      
+      setOverride(RELAY_FILTER_UV, state);
     else if (sender == &chkHeaterSwitch)
-      setRelay(RELAY_HEATER_PIN, state, false, true);
+      setOverride(RELAY_HEATER, state);
     else if (sender == &chkCoolerSwitch)
-      setRelay(RELAY_COOLER_FAN_PIN, state, false, true);      
+      setOverride(RELAY_COOLER, state);
+    else if (sender == &chkSumpSwitch)
+      setOverride(RELAY_SUMP, state);
+    else if (sender == &chkDrainSwitch)
+      setOverride(RELAY_DRAIN, state);
+    else if (sender == &chkRepositionSwitch)
+      setOverride(RELAY_REPOSITION, state);
     else if (sender == &chkTimersSwitch) {
-      setTimersEnabled(state);
-      sender->setState(state); // report state back to the Home Assistant
-      sendStatesMessage();
+      _timersEnabled = USE_STANDALONE_TIMERS && state;
+      saveConfigurations();
     }
     else if (sender == &chkFeederTimersSwitch) {
-      setFeederTimersEnabled(state);
-      sender->setState(state); // report state back to the Home Assistant
-      sendStatesMessage();
-    }        
+      _feedingTimersEnabled = state;
+      saveConfigurations();
+    }
   }
 
   void onButtonCommand(HAButton* sender) {
-    //
-    // MQTT buttons handler
-    //
-    if (sender == &btnTurnOff) 
-        turnOff();            
-    else if (sender == &btnRestart) 
-        restart();    
+    if (sender == &btnTurnOff)
+      setMode(MODE_TURNED_OFF);
+    else if (sender == &btnRestart)
+      restart();
     else if (sender == &btnManualCleaning)
-        runManualCleaning();
-    else if (sender == &btnStartPWC) 
-        runWaterParcialChangeRoutine();
+      setMode(MODE_MANUAL_CLEANING);
+    else if (sender == &btnStartPWC)
+      startPwc();
     else if (sender == &btnFeed)
-        feed();
+      feed();
     else if (sender == &btnSave)
-        saveConfigurations();
+      saveConfigurations();
   }
 
   void onNumberChange(HANumeric value, HANumber* sender) {
     //
-    // MQTT numeric reference values handler
+    // MQTT numeric reference values handler (use "save" button to keep it after a restart)
     //
-    if (sender == &lblTemperatureMin) {        
-        _alarmBoundWaterTemperatureMin = value.toFloat();     
-    }
-    else if (sender == &lblTemperatureMax) {        
-        _alarmBoundWaterTemperatureMax = value.toFloat();
-    }
-    else if (sender == &lblPhMax) {        
-        _alarmBoundWaterPhMax = value.toFloat();
-    }
-    else if (sender == &lblPhMin) {        
-        _alarmBoundWaterPhMin = value.toFloat();
-    }
-    else if (sender == &lblFeederTurns) {        
-        _feederTurns = value.toInt16();
-    }
-    sender->setState(value);
+    if (!value.isSet())
+      return;
+    const float number = value.toFloat();
+    const bool validTemperature = (number >= TEMP_MIN && number <= TEMP_MAX);
+    const bool validPh = (number >= PH_MIN && number <= PH_MAX);
+    if (sender == &lblTemperatureMin && validTemperature && number < _temperatureMax)
+      _temperatureMin = number;
+    else if (sender == &lblTemperatureMax && validTemperature && number > _temperatureMin)
+      _temperatureMax = number;
+    else if (sender == &lblPhMax && validPh && number > _phMin)
+      _phMax = number;
+    else if (sender == &lblPhMin && validPh && number < _phMax)
+      _phMin = number;
+    else if (sender == &lblFeederTurns && number >= 1 && number <= FEEDER_TURNS_MAX)
+      _feederTurns = (byte)number;
   }
 
-  String toStr(const bool& value){
-    //
-    // returns bool as String ("on"/"off")
-    //
-    return (value ? String(F("on")) : String(F("off")));
+  const char* stateText() {
+    switch (_mode) {
+      case MODE_PWC: return "pwc";
+      case MODE_MANUAL_CLEANING: return "manual";
+      case MODE_TURNED_OFF: return "off";
+      default: return "running";
+    }
   }
 
-  String toStr(const measure& measure, const String& label){
-    //
-    // returns measure as String
-    //
-    String json = String(F("\"[LABEL]\": [VALUE], \"[LABEL]_max\": [MAX], \"[LABEL]_min\": [MIN], \"[LABEL]_avg\": [AVG], "));
-    json.replace(F("[LABEL]"), label);
-    json.replace(F("[VALUE]"), String(measure.value, 1));
-    json.replace(F("[AVG]"), String(measure.average, 1));
-    json.replace(F("[MAX]"), String(measure.max, 1));
-    json.replace(F("[MIN]"), String(measure.min, 1));
-    return json;
+  const char* alarmText(Alarm alarm) {
+    switch (alarm) {
+      case ALARM_PWC_FAILED: return "pwc failed";
+      case ALARM_PUMP_TIMEOUT: return "pump timeout";
+      case ALARM_LOW_WATER_LEVEL: return "low water level";
+      case ALARM_TEMPERATURE_SENSOR: return "temperature sensor failure";
+      case ALARM_HIGH_TEMPERATURE: return "high temperature";
+      case ALARM_LOW_TEMPERATURE: return "low temperature";
+      case ALARM_LOW_PH: return "low pH";
+      case ALARM_HIGH_PH: return "high pH";
+      default: return "ok";
+    }
   }
-    
+
+  const char* forecastText(Weather weather) {
+    switch (weather) {
+      case WEATHER_GOOD: return "good";
+      case WEATHER_DRY: return "dry";
+      case WEATHER_NO_CHANGES: return "no changes";
+      case WEATHER_LIGHT_RAIN: return "light rain";
+      case WEATHER_RAINING: return "rain";
+      case WEATHER_HEAVY_RAIN: return "heavy rain";
+      case WEATHER_THUNDERSTORM: return "thunderstorm";
+      default: return "unknown";
+    }
+  }
+
+  void publishStates() {
+    //
+    // publishes the entities states (the library skips the ones that did not change)
+    //
+    if (_waterTemperature.valid)
+      sensorWaterTemp.setValue(_waterTemperature.average);
+    if (_waterPh.valid)
+      sensorWaterPh.setValue(_waterPh.average);
+    if (_airTemperature.valid)
+      sensorAirTemp.setValue(_airTemperature.average);
+    if (_airHumidity.valid)
+      sensorAirHumidity.setValue(_airHumidity.average);
+    if (_airPressure.valid)
+      sensorAirPressure.setValue(_airPressure.average);
+    sensorDrainLevel.setState(_drainLevel.low);
+    sensorSumpLevel.setState(_sumpLevel.low);
+
+    chkLightSwitch.setState(_relayOn[RELAY_LIGHTS]);
+    chkFilterSwitch.setState(_relayOn[RELAY_FILTER_UV]);
+    chkHeaterSwitch.setState(_relayOn[RELAY_HEATER]);
+    chkCoolerSwitch.setState(_relayOn[RELAY_COOLER]);
+    chkSumpSwitch.setState(_relayOn[RELAY_SUMP]);
+    chkDrainSwitch.setState(_relayOn[RELAY_DRAIN]);
+    chkRepositionSwitch.setState(_relayOn[RELAY_REPOSITION]);
+    chkTimersSwitch.setState(_timersEnabled);
+    chkFeederTimersSwitch.setState(_feedingTimersEnabled);
+
+    lblTemperatureMax.setState(_temperatureMax);
+    lblTemperatureMin.setState(_temperatureMin);
+    lblPhMax.setState(_phMax);
+    lblPhMin.setState(_phMin);
+    lblFeederTurns.setState(_feederTurns);
+
+    // text sensors: the library always publishes it, so checks changes here
+    static Mode lastMode = MODE_RUNNING;
+    static Alarm lastAlarm = ALARM_NONE;
+    static Weather lastForecast = WEATHER_NO_FORECAST;
+    const Alarm alarm = getAlarm();
+    const Weather forecast = getForecast();
+    if (_publishTexts || lastMode != _mode)
+      sensorState.setValue(stateText());
+    if (_publishTexts || lastAlarm != alarm)
+      sensorAlarm.setValue(alarmText(alarm));
+    if (_publishTexts || lastForecast != forecast)
+      sensorWeatherForecast.setValue(forecastText(forecast));
+    lastMode = _mode;
+    lastAlarm = alarm;
+    lastForecast = forecast;
+    _publishTexts = false;
+  }
+
+  //
+  // states (json)
+  //
+  // The message may be larger than the available memory: it is written twice, first in order to get the size and
+  // then directly to the MQTT client (nothing is stored)
+  //
+  class CountingPrint : public Print {
+    public:
+      uint16_t size = 0;
+      size_t write(uint8_t) override {
+        size++;
+        return 1;
+      }
+  };
+
+  class MqttPrint : public Print {
+    public:
+      size_t write(uint8_t c) override {
+        _buffer[_length++] = c;
+        if (_length == sizeof(_buffer))
+          send();
+        return 1;
+      }
+      void send() {
+        if (_length > 0)
+          mqtt.writePayload(_buffer, _length);
+        _length = 0;
+      }
+    private:
+      uint8_t _buffer[64];
+      byte _length = 0;
+  };
+
+  const __FlashStringHelper* onOff(bool value) {
+    return (value ? F("on") : F("off"));
+  }
+
+  void writeNumber(Print& out, const __FlashStringHelper* name, const __FlashStringHelper* suffix, float value, bool valid) {
+    out.print('"');
+    out.print(name);
+    out.print(suffix);
+    out.print(F("\": "));
+    if (valid)
+      out.print(value, 1);
+    else
+      out.print(F("null"));
+    out.print(F(", "));
+  }
+
+  void writeMeasure(Print& out, const __FlashStringHelper* name, const measure& m) {
+    writeNumber(out, name, F(""), m.value, m.valid);
+    writeNumber(out, name, F("_max"), m.max, m.measured);
+    writeNumber(out, name, F("_min"), m.min, m.measured);
+    writeNumber(out, name, F("_avg"), m.average, m.measured);
+  }
+
+  void writeStates(Print& out) {
+    out.print(F("{\"state\": \""));
+    out.print(stateText());
+    out.print(F("\", \"alarm\": \""));
+    out.print(alarmText(getAlarm()));
+    out.print(F("\", \"timers_enabled\": \""));
+    out.print(onOff(_timersEnabled));
+    out.print(F("\", \"feeding_timers_enabled\": \""));
+    out.print(onOff(_feedingTimersEnabled));
+    out.print(F("\", \"feeder_turns\": "));
+    out.print(_feederTurns);
+    out.print(F(", "));
+
+    writeMeasure(out, F("temp"), _waterTemperature);
+    writeMeasure(out, F("ph"), _waterPh);
+    writeMeasure(out, F("air_temp"), _airTemperature);
+    writeMeasure(out, F("humidity"), _airHumidity);
+    writeMeasure(out, F("pressure"), _airPressure);
+    writeMeasure(out, F("altitude"), _airAltitude);
+    writeMeasure(out, F("sealevel_pressure"), _airSealevelPressure);
+
+    out.print(F("\"relays\": {"));
+    for (byte i = 0; i < RELAY_SIZE; i++) {
+      if (i > 0)
+        out.print(F(", "));
+      out.print('"');
+      out.print(relayName(i));
+      out.print(F("\": \""));
+      out.print(onOff(_relayOn[i]));
+      out.print('"');
+    }
+
+    out.print(F("}, \"timers\": {"));
+    bool first = true;
+    for (unsigned int i = 0; i < MAX_NUMBER_OF_TIMERS; i++) {
+      const timer& t = _timers[i];
+      if (!t.active)
+        continue;
+      char text[40];
+      if (!first)
+        out.print(F(", "));
+      first = false;
+      snprintf_P(text, sizeof(text), PSTR("\"timer_%02u\": {\"id\": %u, "), i, i);
+      out.print(text);
+      out.print(F("\"enabled\": \""));
+      out.print(onOff(t.enabled));
+      out.print(F("\", \"relay\": \""));
+      out.print(relayName(t.relayIndex));
+      snprintf_P(text, sizeof(text), PSTR("\", \"turn on\": \"%02u:%02u:00\", "), t.turnOnHour, t.turnOnMinute);
+      out.print(text);
+      snprintf_P(text, sizeof(text), PSTR("\"turn off\": \"%02u:%02u:00\"}"), t.turnOffHour, t.turnOffMinute);
+      out.print(text);
+    }
+    out.print(F("}}"));
+  }
+
   void sendStatesMessage() {
     //
     // pubishes states on MQTT topic
     //
-    String json = String(F("{"));
-    String end = String(F(", "));
-    
-    json += String(F("{"));
-    
-    // internal states
-    json += String(F("\"timers_enabled\":")) + toStr(_isTimersEnabled) + end;
-    json += String(F("\"feeding_timers_enabled\":")) + toStr(_isFeedingTimersEnabled) + end;
-    json += String(F("\"feeder_turns\":")) + String(_feederTurns) + end;
-  
-    // measurements
-    json += toStr(_measuredWaterTemperature, F("temp"));
-    json += toStr(_measuredWaterPh, F("ph"));
-    json += toStr(_measuredAirTemperature, F("air_temp"));
-    json += toStr(_measuredAirHumidity, F("humidity"));
-    json += toStr(_measuredAirPressure, F("pressure"));
-    json += toStr(_measuredAirAltitude, F("altitude"));
-    json += toStr(_measuredAirSealevelPressure, F("sealevel_pressure"));
-
-    // relays
-    json += String(F("\"relays\": {"));    
-    for (unsigned int i = 0; i < RELAY_SIZE; i++) {
-      unsigned int relayPin = RELAY_PINS[i];
-      if (!ENABLE_FEEDING || relayPin != RELAY_FEEDER_PIN){
-        String relayStateStr = F("\"[RELAY]\": \"[STATE]\", ");
-        relayStateStr.replace(F("[RELAY]"), getRelayNameByPin(relayPin));
-        relayStateStr.replace(F("[STATE]"), toStr(RELAY_STATES[i]));
-        json += relayStateStr;    
-      }
-    }          
-    // timers
-    json += String(F("}, \"timers\": {"));
-    for (unsigned int i = 0; i < TIMERS_SIZE; i++) {
-      if (RELAY_TIMERS[i].active && is_valid_timer(RELAY_TIMERS[i])) {
-        String timerStr = F("\"timer_[ID]\": {\"id\": \"[ID]\", \"enabled\": \"[ENABLED]\", \"relay\": \"[RELAY]\", \"turn on\": \"[HOUR_ON]:[MIN_ON]:00\", \"turn off\": \"[HOUR_OFF]:[MIN_OFF]:00\" }, ");
-        unsigned int relayIndex = RELAY_TIMERS[i].relayIndex;
-        unsigned int relayPin = RELAY_PINS[relayIndex];
-        String relayName = getRelayNameByPin(relayPin);
-        timerStr.replace(F("[ID]"), String(i));
-        timerStr.replace(F("[ENABLED]"), toStr(RELAY_TIMERS[i].enabled));
-        timerStr.replace(F("[RELAY]"), relayName);
-        timerStr.replace(F("[HOUR_ON]"), String(RELAY_TIMERS[i].turnOnHour));
-        timerStr.replace(F("[MINUTE_ON]"), String(RELAY_TIMERS[i].turnOnMinute));
-        timerStr.replace(F("[HOUR_OFF]"), String(RELAY_TIMERS[i].turnOffHour));
-        timerStr.replace(F("[MINUTE_OFF]"), String(RELAY_TIMERS[i].turnOffMinute));
-        json += timerStr;    
-      }
-    }
-
-    json += String(F("}}"));
-    //
-    // TODO: const char*
-    //
-    mqtt.publish(MQTT_STATES_TOPIC, "test");
+    CountingPrint counter;
+    writeStates(counter);
+    if (!mqtt.beginPublish(MQTT_STATES_TOPIC, counter.size))
+      return;
+    MqttPrint out;
+    writeStates(out);
+    out.send();
+    mqtt.endPublish();
   }
-  
-  bool synchronizeTime(const String& message) {
+
+  bool synchronizeTime(const char* message) {
     //
     // synchronizes RTC data & time with home assistant
     //
     // message format: "dd MM yyyy hh mm ss"
     //
-    #if (DEBUG_MODE == true)
-      Serial.print(F("home assistant time sync: "));
-      Serial.println(message);
-    #endif 
-    
     #if (USE_RTC_CLOCK == true)
-      // parse parameters
-      unsigned int day = message.substring(0,2).toInt();   // dd [01-31]
-      unsigned int month = message.substring(3,5).toInt();   // MM [01-12]
-      unsigned int year =message.substring(8,10).toInt();  // yy [00-99]
-      unsigned int hour = 2000 + message.substring(11,13).toInt(); // hh [00-23]
-      unsigned int minute = message.substring(14,16).toInt(); // mm [00-59]
-      unsigned int second = message.substring(17,19).toInt(); // ss [00-59]
-
-      #if (DEBUG_MODE == true)
-        // check parsing
-        Serial.print(F("day: "));
-        Serial.print(day);
-        Serial.print(F(", month: "));
-        Serial.print(month);
-        Serial.print(F(", year: "));
-        Serial.print(year);
-        Serial.print(F(", hour: "));
-        Serial.print(hour);
-        Serial.print(F(", minute: "));
-        Serial.print(minute);
-        Serial.print(F(", second: "));
-        Serial.println(second);
-      #endif 
-
-      if (day == 0 || month == 0 || year == 2000)
-        // something is wrong!
+      unsigned int day, month, year, hour, minute, second;
+      if (!_clockFound || sscanf_P(message, PSTR("%u %u %u %u %u %u"), &day, &month, &year, &hour, &minute, &second) != 6)
         return false;
-        
-      DateTime now = _clock.now();  
-      if (_clock.lostPower() || now.day() != day || now.month() != month || now.year() != year 
-        || now.hour() != hour || now.minute() != minute) {      
-        _clock.adjust(DateTime(year, month, day, hour, minute, second));
-        delay(100);
+      if (year < 2024 || year > 2099)
+        return false;
+      const DateTime time(year, month, day, hour, minute, second);
+      if (!time.isValid())
+        return false;
+
+      readClock();
+      const long difference = (long)(time.unixtime() - _now.unixtime());
+      if (difference > 5 || difference < -5) {
+        _clock.adjust(time);
+        readClock();
       }
-
       return true;
-
     #else
       return false;
-    #endif    
+    #endif
   }
 
-  bool executeMqttCommand(const String& command){
+  bool executeMqttCommand(char* command) {
     //
-    // MQTT topic: aquarioino/cmd  
+    // executes a text command (case insensitive), returns false for invalid commands
     //
-    #if (DEBUG_MODE == true)
-      Serial.print(F("executing mqtt command: "));
-      Serial.println(command);
-    #endif
+    // MQTT topic: aquarioino/cmd (see docs)
+    //
+    strlwr(command);
 
-    if (command == F("restart")){
+    // simple commands
+    if (strcmp_P(command, PSTR("restart")) == 0) {
       restart();
       return true;
     }
-
-    if (command == F("off")){
-      turnOff();
+    if (strcmp_P(command, PSTR("off")) == 0) {
+      setMode(MODE_TURNED_OFF);
       return true;
     }
-
-    if (command == F("PWC")){
-      runWaterParcialChangeRoutine();
+    if (strcmp_P(command, PSTR("pwc")) == 0) {
+      startPwc();
       return true;
     }
-
-    if (command == F("manual")){
-      runManualCleaning();
+    if (strcmp_P(command, PSTR("manual")) == 0) {
+      setMode(MODE_MANUAL_CLEANING);
       return true;
     }
-
-    if (command == F("save")){
-      // save all on EEMPROM
-      saveConfigurations(true);
+    if (strcmp_P(command, PSTR("feed")) == 0) {
+      feed();
       return true;
     }
-
-    if (command == F("states")){
-      // publishes json states
+    if (strcmp_P(command, PSTR("save")) == 0) {
+      saveConfigurations();
+      return true;
+    }
+    if (strcmp_P(command, PSTR("states")) == 0) {
       sendStatesMessage();
       return true;
-    }    
-
-    if (command == F("relays on")){
-      // turn on all relays (forced)
-      setAllRelays(true, RELAY_SIZE, true);
+    }
+    const bool relaysOn = (strcmp_P(command, PSTR("relays on")) == 0);
+    if (relaysOn || strcmp_P(command, PSTR("relays off")) == 0) {
+      for (byte i = 0; i < RELAY_SIZE; i++)
+        if (!ENABLE_FEEDING || i != RELAY_FEEDER)
+          setOverride(i, relaysOn);
+      return true;
+    }
+    const bool enableTimers = (strcmp_P(command, PSTR("enable timers")) == 0);
+    if (enableTimers || strcmp_P(command, PSTR("disable timers")) == 0) {
+      _timersEnabled = USE_STANDALONE_TIMERS && enableTimers;
+      saveConfigurations();
+      return true;
+    }
+    const bool enableFeeder = (strcmp_P(command, PSTR("enable feeder")) == 0);
+    if (enableFeeder || strcmp_P(command, PSTR("disable feeder")) == 0) {
+      _feedingTimersEnabled = enableFeeder;
+      saveConfigurations();
+      return true;
+    }
+    if (strcmp_P(command, PSTR("delete all timers")) == 0) {
+      cleanTimers();
+      _timersEnabled = false;
+      saveConfigurations();
+      return true;
+    }
+    if (strcmp_P(command, PSTR("default timers")) == 0) {
+      loadDefaultTimers();
+      _timersEnabled = USE_STANDALONE_TIMERS;
+      saveConfigurations();
       return true;
     }
 
-    if (command == F("relays off")){
-      // turn on all relays (forced)
-      setAllRelays(false, RELAY_SIZE, true);
-      return true;
+    // commands with parameters: "[command]: [parameters]"
+    char* parameters = strstr_P(command, PSTR(": "));
+    if (parameters == NULL)
+      return false;
+    *parameters = '\0';
+    parameters += 2;
+
+    const bool turnOn = (strcmp_P(command, PSTR("turn on")) == 0);
+    if (turnOn || strcmp_P(command, PSTR("turn off")) == 0) {
+      // turn on: [relay]
+      const byte relay = relayByName(parameters);
+      setOverride(relay, turnOn);
+      return relay < RELAY_SIZE;
     }
 
-    if (command == F("enable timers")){
-      // enables timers (and saves it at EEPROM)
-      setTimersEnabled(true);
-      return true;
-    }
-    
-    if (command == F("disable timers")){
-      // disables timers (and saves it at EEPROM)
-      setTimersEnabled(false);
-      return true;
-    }
-
-    if (command == F("enable feeder")){
-      // enables timers (and saves it at EEPROM)
-      setFeederTimersEnabled(true);
-      return true;
-    }
-    
-    if (command == F("disable feeder")){
-      // disables timers (and saves it at EEPROM)
-      setFeederTimersEnabled(false);
-      return true;
-    }
-
-    if (command == F("delete all timers")){
-      // deletes all timers
-      #if (USE_STANDALONE_TIMERS == true)      
-        // clean timers
-        cleanTimers();
-        // saves (no timers)
-        saveTimers();
-        // disables timers
-        setTimersEnabled(false);
-        return true;
-      #else
+    unsigned int id, hourOn, minuteOn, hourOff, minuteOff;
+    if (strcmp_P(command, PSTR("add timer")) == 0) {
+      // add timer: [hh] [mm] [hh] [mm] [relay]
+      char name[8];
+      if (sscanf_P(parameters, PSTR("%u %u %u %u %7s"), &hourOn, &minuteOn, &hourOff, &minuteOff, name) != 5)
         return false;
-      #endif
+      return addTimer(relayByName(name), hourOn, minuteOn, hourOff, minuteOff);
     }
-
-    if (command == F("default timers")){
-      #if (USE_STANDALONE_TIMERS == true)
-        // loads default timers
-        loadDefaultTimers();   
-        // saves   
-        saveTimers();      
-        // enable timers
-        setTimersEnabled(true);
-        return true;
-      #else
+    if (strcmp_P(command, PSTR("update timer")) == 0) {
+      // update timer: [id] [hh] [mm] [hh] [mm]
+      if (sscanf_P(parameters, PSTR("%u %u %u %u %u"), &id, &hourOn, &minuteOn, &hourOff, &minuteOff) != 5)
         return false;
-      #endif
+      return updateTimer(id, hourOn, minuteOn, hourOff, minuteOff);
     }
 
-    unsigned int relayPin;
-    unsigned int timerId;
-    unsigned int len = command.length();
-
-    if (command.startsWith(F("turn on: "))){
-      //
-      // turn on: [light]
-      //
-      relayPin = getRelayPinByName(command);    
-      if (FEEDING_AS_PUSH_BUTTON && relayPin == RELAY_FEEDER_PIN)
-        // do not set feeder relay at "feed as push button" mode
-        return true;
-      
-      setRelay(relayPin, true, false, true);
-      return true;
-    }
-
-    if (command.startsWith(F("turn off: "))){
-      //
-      // turn off: [light]
-      //
-      relayPin = getRelayPinByName(command);
-      if (FEEDING_AS_PUSH_BUTTON && relayPin == RELAY_FEEDER_PIN)
-        // do not set feeder relay at "feed as push button" mode
-        return true;
-
-      setRelay(relayPin, false, false, true);
-      return true;
-    }
-
-    if (command.startsWith(F("enable timer: ")) && len > 14){
-      //
-      // enables timer by "id"
-      // message format: "enable timer: 01"
-      //    
-      #if (DEBUG_MODE == true)
-        // checks if "timer id" was parsed correctly 
-        Serial.print(F("id: ["));
-        Serial.print(command.substring(14, len));
-        Serial.println(F("]"));
-      #endif
-      
-      timerId = command.substring(14, len).toInt();
-      enableTimer(timerId);
-      return true;
-    }
-
-    if (command.startsWith(F("disable timer: ")) && len > 15){
-      //
-      // disables timer by "id"
-      // message format: "disable timer: 01"
-      //
-      #if (DEBUG_MODE == true)
-        // checks if "timer id" was parsed correctly
-        Serial.print(F("id: ["));
-        Serial.print(command.substring(15, len));
-        Serial.println(F("]"));
-      #endif
-
-      timerId = command.substring(15, len).toInt();
-      disableTimer(timerId);
-      return true;
-    }
-
-    if (command.startsWith(F("delete timer: ")) && len > 14){
-      //
-      // deletes timer by "id"
-      // message format: "delete timer: 01"
-      //
-      #if (DEBUG_MODE == true)
-        // checks if "timer id" was parsed correctly
-        Serial.print(F("id: ["));
-        Serial.print(command.substring(14, len));
-        Serial.println(F("]"));
-      #endif
-      
-      timerId = command.substring(14, len).toInt();
-      deleteTimer(timerId);
-      return true;
-    }
-
-    byte hourTurnOn;
-    byte minuteTurnOn;
-    byte hourTurnOff;
-    byte minuteTurnOff;
-    String relayName;
-    if (command.startsWith(F("add timer: ")) && len > 23){
-      //
-      // creates new timer
-      // message format: "add timer: hh mm hh mm relay"
-      //
-      #if (DEBUG_MODE == true)
-        // checks parsing
-        Serial.print(F("h: ["));
-        Serial.print(command.substring(12, 14));
-        Serial.println(F("]"));
-
-        Serial.print(F("m: ["));
-        Serial.print(command.substring(15, 17));
-        Serial.println(F("]"));
-
-        Serial.print(F("h: ["));
-        Serial.print(command.substring(18, 20));
-        Serial.println(F("]"));
-
-        Serial.print(F("m: ["));
-        Serial.print(command.substring(21, 23));
-        Serial.println(F("]"));
-    
-        Serial.print(F("relay: ["));
-        Serial.print(command.substring(24, len));
-        Serial.println(F("]"));
-      #endif
-
-      // parse parameters
-      hourTurnOn = (byte)(command.substring(12, 14).toInt()); // turn on hour [0-23]
-      minuteTurnOn = (byte)(command.substring(15, 17).toInt()); // turn on minute [0-59]
-      hourTurnOff = (byte)(command.substring(18, 20).toInt()); // turn off hour [0-23]
-      minuteTurnOn = (byte)(command.substring(21, 23).toInt()); // turn off minute [0-59]
-      relayName = command.substring(24, len); // relay name [light]
-      relayPin = getRelayPinByName(relayName); // relay pin number
-
-      return addTimer(relayPin, hourTurnOn, minuteTurnOn, hourTurnOff, minuteTurnOff);
-    }
-
-    if (command.startsWith(F("update timer: ")) && len == 28){
-      //
-      // creates new timer
-      // message format: "update timer: id hh mm hh mm"
-      //
-      #if (DEBUG_MODE == true)      
-        // checks parsing
-        Serial.print(F("timer id: ["));
-        Serial.print(command.substring(14, 16));
-        Serial.println(F("]")); 
-
-        Serial.print(F("h: ["));
-        Serial.print(command.substring(17, 19));
-        Serial.println(F("]")); 
-
-        Serial.print(F("m: ["));
-        Serial.print(command.substring(20, 22));
-        Serial.println(F("]")); 
-
-        Serial.print(F("h: ["));
-        Serial.print(command.substring(23, 25));
-        Serial.println(F("]")); 
-
-        Serial.print(F("m: ["));
-        Serial.print(command.substring(26, 28));
-        Serial.println(F("]")); 
-      #endif
-
-      // parse parameters
-      timerId = command.substring(14, 16).toInt(); // timer id [0-49]
-      hourTurnOn = (byte)(command.substring(17, 19).toInt()); // turn on hour [0-23]
-      minuteTurnOn = (byte)(command.substring(20, 22).toInt()); // turn on minute [0-59]
-      hourTurnOff = (byte)(command.substring(23, 25).toInt()); // turn off hour [0-23]
-      minuteTurnOff = (byte)(command.substring(26, 28).toInt()); // turn off minute [0-59]
-
-      return updateTimer(timerId, hourTurnOn, minuteTurnOn, hourTurnOff, minuteTurnOff);
-    }
-
+    // [enable/disable/delete] timer: [id]
+    if (sscanf_P(parameters, PSTR("%u"), &id) != 1)
+      return false;
+    if (strcmp_P(command, PSTR("enable timer")) == 0)
+      return setTimerEnabled(id, true);
+    if (strcmp_P(command, PSTR("disable timer")) == 0)
+      return setTimerEnabled(id, false);
+    if (strcmp_P(command, PSTR("delete timer")) == 0)
+      return deleteTimer(id);
     return false;
-  }   
+  }
 
 #endif
 
@@ -3545,294 +2745,117 @@ void restart() {
 // debug & testing routines
 //
 //--------------------------------------------------------------------------------------------------
+void showTest(const __FlashStringHelper* line1, const __FlashStringHelper* line2) {
+  //
+  // shows a testing message at LCD and serial
+  //
+  #if (DEBUG_MODE == true)
+    Serial.print(line1);
+    Serial.print(F(": "));
+    Serial.println(line2);
+  #endif
+  #if (USE_LCD_DISPLAY == true)
+    _lcd.clear();
+    _lcd.print(line1);
+    _lcd.setCursor(0, 1);
+    _lcd.print(line2);
+  #endif
+}
+
 bool testComponents() {
   //
   // execute debug routines (if required)
   //
   // returns true if a testing routine was executed, false otherwise
   //
-  #if (USE_LCD_DISPLAY == true && DEBUG_LCD_ROUTINE == true)
+  #if (DEBUG_LCD_ROUTINE == true)
     //
     // LCD testing routine: shows message
     //
-    #if (DEBUG_MODE == true)
-      Serial.println(F("starting LCD testing routine!"));
-    #endif
-    
-    _lcd.print(F("LCD Testing"));
+    showTest(F("LCD Testing"), F("0123456789ABCDEF"));
     delay(5000);
-
-    // finish (test executed)
     return true;
-  #endif
-  
-  #if (USE_RTC_CLOCK == true && DEBUG_RTC_ROUTINE == true)
+
+  #elif (DEBUG_RTC_ROUTINE == true)
     //
     // RTC testing routine: shows date and time
     //
-    #if (DEBUG_MODE == true)
-      Serial.println(F("starting RTC testing routine!"));
-    #endif
-
-    showDateTime();
+    readClock();
+    _page = PAGE_DATETIME;
+    updateDisplay();
     delay(1000);
-
-    // finish (test executed)
     return true;
-  #endif
 
-  #if (USE_RELAYS == true && DEBUG_RELAY_ROUTINE == true)
+  #elif (DEBUG_RELAY_ROUTINE == true && USE_RELAYS == true)
     //
-    // Relay testing routine: turn on/off all
+    // relay testing routine: turns on each channel in sequence (disconnect the pumps first!)
     //
-    #if (DEBUG_MODE == true)
-      Serial.println(F("starting relays testing routine!"));
-    #endif
-    #if (USE_LCD_DISPLAY == true)
-      _lcd.setCursor(0, 0);
-      _lcd.println(F("Relay Testing"));
-    #endif
-
-    // repeats indefinitely
-    while(true) {
-      // for each realy channel
-      for(int j = RELAY_FEEDER_PIN; j <= RELAY_HEATER_PIN; j++){
-        #if (DEBUG_MODE == true)
-          Serial.print(F(" - relay pin:"));
-          Serial.println(j);
-        #endif
-        #if (USE_LCD_DISPLAY == true)
-          _lcd.setCursor(0, 1);
-          _lcd.print(F("pin: "));
-          _lcd.print(j);
-          _lcd.print(F("     "));
-        #endif        
-        // turn on relay of index "j" and turn off all others
-        for(int i = RELAY_FEEDER_PIN; i <= RELAY_HEATER_PIN; i++){           
-           if(i==j)
-               digitalWrite(i, LOW);
-           else
-               digitalWrite(i, HIGH);
-           delay(100);
-        }
-        // waits
-        delay(1000);
-      }
-      #if (DEBUG_MODE == true)
-          Serial.println(F("relays ok!"));
-      #endif
-      #if (USE_LCD_DISPLAY == true)
-        _lcd.setCursor(0, 1);
-        _lcd.print(F("Relays Ok"));
-        delay(5000);
-      #endif
+    for (byte i = 0; i < RELAY_SIZE; i++) {
+      showTest(F("Relay Testing"), relayName(i));
+      digitalWrite(RELAY_PINS[i], LOW);
+      delay(1000);
+      digitalWrite(RELAY_PINS[i], HIGH);
+      delay(100);
     }
-    
-    // finish (test executed)
     return true;
-  #endif
 
-  #if (USE_PUSH_BUTTONS == true && DEBUG_PUSH_BUTTONS_ROUTINE == true)
+  #elif (DEBUG_PUSH_BUTTONS_ROUTINE == true && USE_PUSH_BUTTONS == true)
     //
     // push buttons testing routine
-    //    
-    #if (USE_LCD_DISPLAY)
-      _lcd.setCursor(0, 0);
-      _lcd.print(F("button test"));
-      _lcd.setCursor(0, 1);
-    #endif
-    
-    if (digitalRead(PUSH_BUTTON_TURN_OFF_PIN) == LOW) {
-      #if (DEBUG_MODE == true)
-        Serial.println(F("button '01 - turn off' is pressed!"));
-      #endif
-      #if (USE_LCD_DISPLAY == true)
-        _lcd.print(F("btn 1 - OFF"));
-      #endif      
-      #if (USE_RELAYS == true) 
-        digitalWrite(RELAY_HEATER_PIN, LOW);
-      #endif
-    }
-    else if (digitalRead(PUSH_BUTTON_RESTART_PIN) == LOW) {
-      #if (DEBUG_MODE == true)
-        Serial.println(F("button '02 - restart' is pressed!"));
-      #endif
-      #if (USE_LCD_DISPLAY == true)
-        _lcd.print(F("btn 2 - RST"));
-      #endif
-      #if (USE_RELAYS == true) 
-        digitalWrite(RELAY_LIGHTS_PIN, LOW);
-      #endif
-    }
-    else if (digitalRead(PUSH_BUTTON_LIGHTS_PIN) == LOW) {
-      #if (DEBUG_MODE == true)
-        Serial.println(F("button '03 - lights' is pressed!"));
-      #endif
-      #if (USE_LCD_DISPLAY == true)
-        _lcd.print(F("btn 3 - Ligth"));
-      #endif
-      #if (USE_RELAYS == true) 
-        digitalWrite(RELAY_LIGHTS_PIN, LOW);
-      #endif
-    }
-    else if (digitalRead(PUSH_BUTTON_PWC_ROUTINE_PIN) == LOW) {
-      #if (DEBUG_MODE == true)
-        Serial.println(F("button '04 - PWC routine' is pressed!"));
-      #endif
-      #if (USE_LCD_DISPLAY == true)
-        _lcd.print(F("btn 4 - PWC"));
-      #endif
-      #if (USE_RELAYS == true) 
-        digitalWrite(RELAY_SUMP_PUMP_PIN, LOW);
-      #endif
-    }
-    else if (digitalRead(PUSH_BUTTON_MANUAL_CLEANING_PIN) == LOW) {
-      #if (DEBUG_MODE == true)
-        Serial.println(F("button '05 - manual cleaning' is pressed!"));
-      #endif
-      #if (USE_LCD_DISPLAY == true)
-        _lcd.print(F("btn 5 - Manual"));
-      #endif
-      #if (USE_RELAYS == true) 
-        digitalWrite(RELAY_DRAIN_PUMP_PIN, LOW);
-      #endif
-    }
-    else if (digitalRead(PUSH_BUTTON_FEEDING_PIN) == LOW) {
-      #if (DEBUG_MODE == true)
-        Serial.println(F("button '06 - feeding' is pressed!"));
-      #endif
-      #if (USE_LCD_DISPLAY == true)
-        _lcd.print(F("btn 6 - Feed"));
-      #endif
-      #if (USE_RELAYS == true) 
-        digitalWrite(RELAY_FEEDER_PIN, LOW);
-      #endif
-    }
+    //
+    if (digitalRead(PUSH_BUTTON_TURN_OFF_PIN) == LOW)
+      showTest(F("button test"), F("btn 1 - OFF"));
+    else if (digitalRead(PUSH_BUTTON_RESTART_PIN) == LOW)
+      showTest(F("button test"), F("btn 2 - RST"));
+    else if (digitalRead(PUSH_BUTTON_LIGHTS_PIN) == LOW)
+      showTest(F("button test"), F("btn 3 - Light"));
+    else if (digitalRead(PUSH_BUTTON_PWC_ROUTINE_PIN) == LOW)
+      showTest(F("button test"), F("btn 4 - PWC"));
+    else if (digitalRead(PUSH_BUTTON_MANUAL_CLEANING_PIN) == LOW)
+      showTest(F("button test"), F("btn 5 - Manual"));
+    else if (digitalRead(PUSH_BUTTON_FEEDING_PIN) == LOW)
+      showTest(F("button test"), F("btn 6 - Feed"));
     else
-    {
-      #if (USE_RELAYS == true) 
-        // set pin=LOW to turn on relay
-        digitalWrite(RELAY_HEATER_PIN, HIGH);
-        digitalWrite(RELAY_LIGHTS_PIN, HIGH);
-        digitalWrite(RELAY_FILTER_UV_PIN, HIGH);
-        digitalWrite(RELAY_SUMP_PUMP_PIN, HIGH);
-        digitalWrite(RELAY_DRAIN_PUMP_PIN, HIGH);
-        digitalWrite(RELAY_FEEDER_PIN, HIGH);
-      #endif
-    }
-    delay(100);    
-
-    // finish (test executed)
+      showTest(F("button test"), F("press a button"));
+    delay(200);
     return true;
-  #endif
 
-
-  #if (USE_WATER_LEVEL_SENSORS == true && DEBUG_WATER_LEVEL_SENSORS_ROUTINE == true)
+  #elif (DEBUG_WATER_LEVEL_SENSORS_ROUTINE == true && USE_WATER_LEVEL_SENSORS == true)
     //
     // water level sensors testing routine
     //
-    #if (DEBUG_MODE == true)
-      Serial.println(F("starting water level sensors testing routine!"));
-    #endif
-    #if (USE_LCD_DISPLAY == true)
-      _lcd.setCursor(0, 0);
-      _lcd.print(F("water level test"));
-    #endif
-    //
-    while(true){
-      for(int i = 0; i < 30; i++){
-        _waterSumpLevelLow = !digitalRead(SUMP_WATER_LOW_LEVEL_SENSOR_PIN);
-        #if (DEBUG_MODE == true)
-          Serial.print(F("Sump pump low water level sensor: "));
-          Serial.println((_waterSumpLevelLow ? (F"on") : F("off")));
-        #endif
-        #if (USE_LCD_DISPLAY == true)
-          _lcd.setCursor(0, 1);
-          _lcd.print(F("Sump low: "));
-          _lcd.print((_waterSumpLevelLow ? (F"true  ") : F("false ")));
-        #endif
-        delay(500);
-      }
-      for(int i = 0; i < 30; i++){
-        _waterDrainLevelLow = !digitalRead(DRAIN_WATER_LOW_LEVEL_SENSOR_PIN);
-        #if (DEBUG_MODE == true)
-          Serial.print(F("Drain pump low water level sensor: "));
-          Serial.println((_waterDrainLevelLow ? (F"on") : F("off")));
-        #endif
-        #if (USE_LCD_DISPLAY == true)
-          _lcd.setCursor(0, 1);
-          _lcd.print("Drain low: ");
-          _lcd.print((_waterDrainLevelLow ? (F"true  ") : F("false ")));
-        #endif
-        delay(500);
-      }
-      delay(100); 
-    }        
-
-    // finish (test executed)
+    showTest(F("Sump level"), digitalRead(SUMP_WATER_LOW_LEVEL_SENSOR_PIN) == LOW ? F("low") : F("ok"));
+    delay(1000);
+    showTest(F("Drain level"), digitalRead(DRAIN_WATER_LOW_LEVEL_SENSOR_PIN) == LOW ? F("low") : F("ok"));
+    delay(1000);
     return true;
-  #endif
 
-  #if (USE_WATER_LEVEL_SENSORS == true && DEBUG_WATER_REPOSITION_PUMP_ROUTINE == true)
+  #elif (DEBUG_WATER_REPOSITION_PUMP_ROUTINE == true && USE_RELAYS == true)
     //
     // reposition pump testing routine: turn on/off
     //
-    #if (DEBUG_MODE == true)
-      Serial.println(F(" - water reposition pump is on!"));
-    #endif
-    #if (USE_LCD_DISPLAY == true)
-      _lcd.setCursor(0, 0);
-      _lcd.print(F("pump test"));
-      _lcd.setCursor(0, 1);
-      _lcd.print(F("pump on  "));
-    #endif
-    digitalWrite(RELAY_WATER_REPOSITION_PUMP_PIN,  LOW);
-    delay(2000);        
-
-    #if (DEBUG_MODE == true)
-      Serial.println(F(" - water reposition pump is off!"));
-    #endif
-    #if (USE_LCD_DISPLAY == true)
-      _lcd.setCursor(0, 1);
-      _lcd.print(F("pump off "));
-    #endif
+    showTest(F("pump test"), F("pump on"));
+    digitalWrite(RELAY_WATER_REPOSITION_PUMP_PIN, LOW);
+    delay(2000);
+    showTest(F("pump test"), F("pump off"));
     digitalWrite(RELAY_WATER_REPOSITION_PUMP_PIN, HIGH);
-    delay(8000);    
-
-    // finish (test executed)
+    delay(8000);
     return true;
-  #endif
-  
-  #if (USE_WATER_TEMPERATURE_SENSOR == true && DEBUG_COOLER_FAN_ROUTINE == true)
+
+  #elif (DEBUG_COOLER_FAN_ROUTINE == true && USE_RELAYS == true)
     //
     // cooler fan testing routine: turn on/off
     //
-    #if (DEBUG_MODE == true)
-      Serial.println(F(" - cooler fan is on!"));
-    #endif
-    #if (USE_LCD_DISPLAY == true)
-      _lcd.setCursor(0, 0);
-      _lcd.print(F("cooler test"));    
-      _lcd.setCursor(0, 1);
-      _lcd.print(F("cooler on"));
-    #endif
+    showTest(F("cooler test"), F("cooler on"));
     digitalWrite(RELAY_COOLER_FAN_PIN, LOW);
-    delay(5000);        
-
-    #if (DEBUG_MODE == true)
-      Serial.println(F(" - cooler fan is off!"));
-    #endif
-    #if (USE_LCD_DISPLAY == true)
-      _lcd.setCursor(0, 1);
-      _lcd.print(F("cooler off"));      
-    #endif
+    delay(5000);
+    showTest(F("cooler test"), F("cooler off"));
     digitalWrite(RELAY_COOLER_FAN_PIN, HIGH);
     delay(10000);
-
-    // finish (test executed)
     return true;
+
+  #else
+    // no test executed
+    return false;
   #endif
-  
-  // no test executed
-  return false;
 }

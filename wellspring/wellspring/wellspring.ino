@@ -5,7 +5,7 @@
 //   - Optimized for NodeMCU 1.0 (ESP-12E Module)
 //
 //------------------------------------------------------------------------------------------------------------------
-// source code: https://github.com/fortalbrz/aquarioino/wellspring/
+// source code: https://github.com/fortalbrz/aquarioino/tree/main/wellspring
 //
 // Overview:
 //
@@ -60,8 +60,8 @@
 //    - NodeMCU (GND) -> power supply 5vdc (negative/Gnd)
 //    - NodeMCU (Vin) -> power supply 5vdc (positive/Vcc)  
 // - relay module (2-channels - sets "NUMBER_OF_RELAYS" as "1" for use a single relay module)):
-//    - Relay 2 ch (VCC) -> power supply 5vdc (negative/Gnd)
-//    - Relay 2 ch (GND) -> power supply 5vdc (positive/Vcc)
+//    - Relay 2 ch (VCC) -> power supply 5vdc (positive/Vcc)
+//    - Relay 2 ch (GND) -> power supply 5vdc (negative/Gnd)
 //    - Relay 2 ch (In 1) [water pump] -> NodeMCU (D4)
 //    - Relay 2 ch (In 2) [extra outlet] -> NodeMCU (D5)  
 // - push buttons (optional - set "USE_PUSH_BUTTONS" as false to ignore):
@@ -122,7 +122,8 @@
 //    - on "Additonal boards manager", set the value "http://arduino.esp8266.com/stable/package_esp8266com_index.json"
 //    - go to Tools > Board > Board Manager
 //    - search for “ESP8266”
-//    - install the ESP8266 Community package ("esp8266" by ESP8266 Community)//   
+//    - install the ESP8266 Community package ("esp8266" by ESP8266 Community)
+//    - on library manager, install "PubSubClient" (Nick O'Leary) and "ArduinoJson" (Benoit Blanchon, version 7)
 //    - select board "NodeMCU 1.0 (ESP-12E Module)" and coonected COM port (checks at Windows "device manager")
 //    - select "Sketch" > "Upload"
 //
@@ -142,13 +143,14 @@
 //
 //  MQTT topics:
 //    - wellspring/available: sensors availability ["online"/"offline"]
-//    - wellspring/cmd: pushes commands to NodeMCU [home assistant -> bettaino]:
+//    - wellspring/cmd: pushes commands to NodeMCU [home assistant -> wellspring]:
 //         "pump on/off": turns on/off the water pump (i.e. relay #1)
-//         "light on/off": turns on/off the led lights (i.e. relay #2)
+//         "light on/off": turns on/off the led lights
+//         "relay2 on/off": turns on/off the extra outlet (i.e. relay #2)
 //         "beep": plays a beep sound [for any notification]
-//         "play [sw/dv/tetris/mario/got/gf/nokia/notice]": plays an tune by name [for any notification] (none for random)
+//         "play [sw/dv/tetris/mario/got/gf/brahms/cannon]": plays an tune by name [for any notification] (none for random)
 //         "refresh": update MQTT state [debug only]
-//    - wellspring/state: retrieves NodeMCU states as json [bettaino -> home assistant]
+//    - wellspring/status: retrieves NodeMCU states as json [wellspring -> home assistant]
 //         {
 //            "light": "on",                // "buddha" led lights state (led lights): [on/off]
 //            "pump": "on",                 // relay #1 state (water pump): [on/off]
@@ -171,7 +173,7 @@
 // Configuration flags (enables or disables features in order to "skip" unwanted hardware)
 //
 //------------------------------------------------------------------------------------------------------------------
-Wi-fi setup
+// Wi-fi setup
 #define WIFI_SSID "wifi-ssid"                         // Wi-fi SSID (required)
 #define WIFI_PASSWORD "wifi-password"                 // Wi-fi password (required)
 // MQTT setup
@@ -180,24 +182,24 @@ Wi-fi setup
 #define MQTT_USERNAME "mqtt-user"                     // MQTT broker username (required)
 #define MQTT_PASSWORD "mqtt-password"                 // MQTT broker password (required) 
 // MQTT topics
-#define MQTT_COMMAND_TOPIC "wellspring/cmd"             // MQTT topic for send door commands (e.g., open from door)
-#define MQTT_STATUS_TOPIC "wellspring/status"           // MQTT topic for doorbell status
+#define MQTT_COMMAND_TOPIC "wellspring/cmd"             // MQTT topic for commands
+#define MQTT_STATUS_TOPIC "wellspring/status"           // MQTT topic for states
 #define MQTT_AVAILABILITY_TOPIC "wellspring/available"  // MQTT topic for availability notification (home assistant "unavailable" state)
 #define MQTT_DEVICE_ID "wellspring_12fmo43iowerwe2"     // MQTT session identifier
 // others
 #define MQTT_STATUS_UPDATE_TIME 300000                  // maximum time to send the MQTT state update, in miliseconds (default: 5 min)
 #define MQTT_AVAILABILITY_TIME 60000                    // elapsed time to send MQTT availability, in miliseconds (default: 1 min)
-#define BUZZER_POWER_ON_TIME 800                        // default buzzen power on time, in miliseconds (beep)
-#define BUTTON_PRESSING_TIME 300                        // default buzzen power on time, in miliseconds (beep)
+#define BUTTON_PRESSING_TIME 300                        // time to avoid double push button press, in miliseconds
 #define SERIAL_BAUDRATE 9600                            // serial monitor baud rate (only for debuging)
-#define LOOP_TIME 200                                   // processor loop timer, in miliseconds
+#define MQTT_RETRY_TIME 15000                           // elapsed time between MQTT connection attempts, in miliseconds
+#define MQTT_CONNECT_TIMEOUT 2000                       // maximum time waiting for the MQTT broker, in miliseconds
 //
 // pins definitions (ModeMCU)
 //
 #define PUSH_BUTTON_WATER_PUMP_PIN D1                   // D1: pull-up (high) - tactile push button "water pump"
 #define PUSH_BUTTON_BUDDHA_LIGHT_PIN D2                 // D2: pull-up (high) - tactile push button "buddha lights"
 #define RELAY_BUDDHA_LIGHT_PIN D3                       // D3: pull-up (high) (remark: boot fails on low) - "buddha" led lights (npn transistor)
-#define RELAY_WATER_PUMP_PIN D4                         // D4: pull-up (high) - relay #1: feeder push button [connected to build-in LED]
+#define RELAY_WATER_PUMP_PIN D4                         // D4: pull-up (high) - relay #1: water pump [connected to build-in LED]
 #define RELAY_EXTRA_PIN D5                              // D5: pull-up (high) - relay #2: general purpose (normally open)
 #define BUZZER_PIN D6                                   // D6: pull-up (high) (remark: boot fails on low) - buzzer
 //
@@ -238,10 +240,16 @@ PubSubClient MQTT(espClient);
 bool _lightOn = false;
 bool _pumpOn = false;
 bool _relay2On = false;
+bool _statesChanged = true;    // there are changes to publish
+volatile bool _lightButtonPressed = false;
+volatile bool _pumpButtonPressed = false;
+unsigned long _lastConnectionTime = 0;
 unsigned long _lastAvailabilityTime = 0;
 unsigned long _lastStatusUpdateTime = 0;
-unsigned long _lastButtonPressTime = 0;
-
+// buzzer
+unsigned int _beepSteps = 0;
+unsigned long _beepTime = 0;
+unsigned long _buzzerNextTime = 0;
 
 #if (PLAY_TUNES == true)
   /* ----------------------------------------------------------------------
@@ -339,16 +347,13 @@ unsigned long _lastButtonPressTime = 0;
   #define NOTE_DS8 4978
   #define REST 0
 
-  // change this to whichever pin you want to use
-  int buzzer = BUZZER_PIN;
-
-  // notes of the moledy followed by the duration.
+  // notes of the melody followed by the duration.
   // a 4 means a quarter note, 8 an eighteenth , 16 sixteenth, so on
   // !!negative numbers are used to represent dotted notes,
   // so -4 means a dotted quarter note, that is, a quarter plus an eighteenth!!
   
   // star wars theme
-  int melody_star_wars[] = {
+  const int16_t melody_star_wars[] PROGMEM = {
     NOTE_F5, 2, NOTE_C6, 2,
     NOTE_AS5, 8, NOTE_A5, 8, NOTE_G5, 8, NOTE_F6, 2, NOTE_C6, 4,
     NOTE_AS5, 8, NOTE_A5, 8, NOTE_G5, 8, NOTE_F6, 2, NOTE_C6, 4,
@@ -356,7 +361,7 @@ unsigned long _lastButtonPressTime = 0;
   };
 
   // darth vader imperial march
-  int melody_darth_vader[] = {  
+  const int16_t melody_darth_vader[] PROGMEM = {  
     NOTE_A4,4, NOTE_A4,4, NOTE_A4,4, NOTE_F4,-8, NOTE_C5,16,
     NOTE_A4,4, NOTE_F4,-8, NOTE_C5,16, NOTE_A4,2,//4
     NOTE_E5,4, NOTE_E5,4, NOTE_E5,4, NOTE_F5,-8, NOTE_C5,16,
@@ -368,7 +373,7 @@ unsigned long _lastButtonPressTime = 0;
   };
 
   // tetris
-  int melody_tetris[] = {
+  const int16_t melody_tetris[] PROGMEM = {
     NOTE_E5, 4,  NOTE_B4,8,  NOTE_C5,8,  NOTE_D5,4,  NOTE_C5,8,  NOTE_B4,8,
     NOTE_A4, 4,  NOTE_A4,8,  NOTE_C5,8,  NOTE_E5,4,  NOTE_D5,8,  NOTE_C5,8,
     NOTE_B4, -4,  NOTE_C5,8,  NOTE_D5,4,  NOTE_E5,4,
@@ -380,7 +385,7 @@ unsigned long _lastButtonPressTime = 0;
   };
 
   // super mario bros
-  int melody_mario[] = {
+  const int16_t melody_mario[] PROGMEM = {
     NOTE_E5,8, NOTE_E5,8, REST,8, NOTE_E5,8, REST,8, NOTE_C5,8, NOTE_E5,8, //1
     NOTE_G5,4, REST,4, NOTE_G4,8, REST,4, 
     NOTE_C5,-4, NOTE_G4,8, REST,4, NOTE_E4,-4, // 3
@@ -404,7 +409,7 @@ unsigned long _lastButtonPressTime = 0;
   };
 
   // game of thrones theme
-  int melody_game_of_thrones[] = {
+  const int16_t melody_game_of_thrones[] PROGMEM = {
     NOTE_G4,8, NOTE_C4,8, NOTE_DS4,16, NOTE_F4,16, NOTE_G4,8, NOTE_C4,8, NOTE_DS4,16, NOTE_F4,16, //1
     NOTE_G4,8, NOTE_C4,8, NOTE_DS4,16, NOTE_F4,16, NOTE_G4,8, NOTE_C4,8, NOTE_DS4,16, NOTE_F4,16,
     NOTE_G4,8, NOTE_C4,8, NOTE_E4,16, NOTE_F4,16, NOTE_G4,8, NOTE_C4,8, NOTE_E4,16, NOTE_F4,16,
@@ -419,7 +424,7 @@ unsigned long _lastButtonPressTime = 0;
   };
 
   // godfather theme
-  int melody_godfather[] = {
+  const int16_t melody_godfather[] PROGMEM = {
     REST, 4, REST, 8, REST, 8, REST, 8, NOTE_E4, 8, NOTE_A4, 8, NOTE_C5, 8, //1
     NOTE_B4, 8, NOTE_A4, 8, NOTE_C5, 8, NOTE_A4, 8, NOTE_B4, 8, NOTE_A4, 8, NOTE_F4, 8, NOTE_G4, 8,
     NOTE_E4, 2, NOTE_E4, 8, NOTE_A4, 8, NOTE_C5, 8,
@@ -433,7 +438,7 @@ unsigned long _lastButtonPressTime = 0;
   };
 
   // Wiegenlied (Brahms' Lullaby)
-  int melody_brahms[] = {
+  const int16_t melody_brahms[] PROGMEM = {
     NOTE_G4, 4, NOTE_G4, 4, //1
     NOTE_AS4, -4, NOTE_G4, 8, NOTE_G4, 4,
     NOTE_AS4, 4, REST, 4, NOTE_G4, 8, NOTE_AS4, 8,
@@ -455,7 +460,7 @@ unsigned long _lastButtonPressTime = 0;
   };
 
   // Pachelbel's Canon
-  int melody_cannon_in_D[] = {
+  const int16_t melody_cannon_in_D[] PROGMEM = {
     NOTE_FS4,2, NOTE_E4,2, NOTE_D4,2, NOTE_CS4,2,
     NOTE_B3,2, NOTE_A3,2, NOTE_B3,2, NOTE_CS4,2,
     NOTE_FS4,2, NOTE_E4,2, NOTE_D4,2, NOTE_CS4,2,
@@ -484,43 +489,28 @@ unsigned long _lastButtonPressTime = 0;
     NOTE_FS4,8, NOTE_G4,8, NOTE_A4,2  
   };
 
+  struct Melody {
+    const int16_t* notes;
+    unsigned int size;         // number of values (two for each note: pitch and duration)
+    unsigned int tempo;        // change this to make the song slower or faster
+  };
+  #define MELODY(notes, tempo) {notes, sizeof(notes) / sizeof(notes[0]), tempo}
+
   // available melodies
-  int *pmelodies[]=
-  {
-    melody_star_wars,
-    melody_darth_vader,
-    melody_tetris,
-    melody_mario,
-    melody_game_of_thrones,
-    melody_godfather,
-    melody_brahms,
-    melody_cannon_in_D
+  const Melody MELODIES[] = {
+    MELODY(melody_star_wars, 108),
+    MELODY(melody_darth_vader, 120),
+    MELODY(melody_tetris, 144),
+    MELODY(melody_mario, 200),
+    MELODY(melody_game_of_thrones, 85),
+    MELODY(melody_godfather, 80),
+    MELODY(melody_brahms, 76),
+    MELODY(melody_cannon_in_D, 100)
   };
+  #define NUMBER_OF_TUNES (sizeof(MELODIES) / sizeof(MELODIES[0]))
 
-  // change this to make the song slower or faster
-  int tempo[] = 
-  {
-    108, 
-    120, 
-    144, 
-    200,
-    85,
-    80,
-    76,
-    100
-  };
-
-  int notes[] = 
-  {
-    sizeof(melody_star_wars) / sizeof(melody_star_wars[0]) / 2,
-    sizeof(melody_darth_vader) / sizeof(melody_darth_vader[0]) / 2,
-    sizeof(melody_tetris) / sizeof(melody_tetris[0]) / 2,
-    sizeof(melody_mario) / sizeof(melody_mario[0]) / 2,
-    sizeof(melody_game_of_thrones) / sizeof(melody_game_of_thrones[0]) / 2,
-    sizeof(melody_godfather) / sizeof(melody_godfather[0]) / 2,
-    sizeof(melody_brahms) / sizeof(melody_brahms[0]) / 2,
-    sizeof(melody_cannon_in_D) / sizeof(melody_cannon_in_D[0]) / 2    
-  };
+  int _tune = -1;              // current tune (-1 for none)
+  unsigned int _tuneNote = 0;  // next note
 
 #endif
 
@@ -531,20 +521,19 @@ unsigned long _lastButtonPressTime = 0;
 // prototypes
 //
 //------------------------------------------------------------------------------------------------------------------
-void connectWiFi();
-void connectMQTT();
+void onPumpPushButton();
+void onLightPushButton();
+void handleButtons();
+void setRelay(byte relayPin, bool state);
 void onMessage(char* topic, byte* payload, unsigned int length);
-void updateStates();
-#if (USE_PUSH_BUTTONS == true)
-  ICACHE_RAM_ATTR void onPumpPushButton();
-  ICACHE_RAM_ATTR void onLightPushButton();
-#endif
+void handleNetwork();
+void connectMQTT();
+void publishStates();
+void beep(uint8_t n, unsigned long time);
 void playTune(unsigned int song);
-void setRelay(const unsigned int& relayPin, bool state);
-void beep(const uint8_t& n, const unsigned long& time);
-String getMacAddress();
-String toStr(const bool& value);
-
+void stopTune();
+void updateBuzzer();
+const char* toStr(bool value);
 
 //--------------------------------------------------------------------------------------------------
 //
@@ -558,93 +547,65 @@ void setup() {
   //
   #if (DEBUG_MODE == true)
     Serial.begin(SERIAL_BAUDRATE);
-    Serial.println(F(" "));
+    Serial.println();
     Serial.println(F("-- Debug Mode --"));
   #endif
 
-  // digital ouputs
-  pinMode(RELAY_BUDDHA_LIGHT_PIN, OUTPUT);
+  // digital ouputs: sets the level before the pin mode (or the relays blink on startup)
   digitalWrite(RELAY_BUDDHA_LIGHT_PIN, LOW);
-  // relays
-  #if (NUMBER_OF_RELAYS > 0)
-    pinMode(RELAY_WATER_PUMP_PIN, OUTPUT);  
-    digitalWrite(RELAY_WATER_PUMP_PIN, HIGH);
-  #endif
+  pinMode(RELAY_BUDDHA_LIGHT_PIN, OUTPUT);
+  // relays (active LOW)
+  digitalWrite(RELAY_WATER_PUMP_PIN, HIGH);
+  pinMode(RELAY_WATER_PUMP_PIN, OUTPUT);
   #if (NUMBER_OF_RELAYS > 1)
-    pinMode(RELAY_EXTRA_PIN, OUTPUT);
     digitalWrite(RELAY_EXTRA_PIN, HIGH);
+    pinMode(RELAY_EXTRA_PIN, OUTPUT);
   #endif
-  
+
   // buzzer
+  digitalWrite(BUZZER_PIN, LOW);
   pinMode(BUZZER_PIN, OUTPUT);
-  
+
   #if (USE_PUSH_BUTTONS == true)
     // push buttons
-    pinMode(PUSH_BUTTON_BUDDHA_LIGHT_PIN, INPUT_PULLUP);    
+    pinMode(PUSH_BUTTON_BUDDHA_LIGHT_PIN, INPUT_PULLUP);
     attachInterrupt(digitalPinToInterrupt(PUSH_BUTTON_BUDDHA_LIGHT_PIN), onLightPushButton, FALLING);
-
-    pinMode(PUSH_BUTTON_WATER_PUMP_PIN, INPUT_PULLUP);    
+    pinMode(PUSH_BUTTON_WATER_PUMP_PIN, INPUT_PULLUP);
     attachInterrupt(digitalPinToInterrupt(PUSH_BUTTON_WATER_PUMP_PIN), onPumpPushButton, FALLING);
   #endif
 
   // starting beep
   beep(3, 100);
 
-  // wifi connect
-  #if (DEBUG_MODE == true)
-    Serial.print(F("Connecting to wifi network: "));
-    Serial.println(WIFI_SSID);
-  #endif
-
-  delay(50);
-  // Wi-fi connection
-  connectWiFi();
+  // Wi-fi connection (in background)
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
   // MQTT broker setup
+  espClient.setTimeout(MQTT_CONNECT_TIMEOUT);
   MQTT.setServer(MQTT_BROKER_ADDRESS, MQTT_BROKER_PORT);
+  MQTT.setSocketTimeout(MQTT_CONNECT_TIMEOUT / 1000);
+  MQTT.setBufferSize(512);
   MQTT.setCallback(onMessage);
-  delay(150);
-  updateStates();
-  delay(50);
 
   // default: water pump on
   #if (DEBUG_MODE == false)
     setRelay(RELAY_WATER_PUMP_PIN, true);
-  #else
-    Serial.println(F("Setup finished"));    
   #endif
 }
 
 
 void loop() {
   //
-  // main loop
-  //  
-  if (!MQTT.connected())
-    connectMQTT();
-
-  // sends MQTT "availability" message
-  if ((millis() - _lastAvailabilityTime) > MQTT_AVAILABILITY_TIME) {
-    MQTT.publish(MQTT_AVAILABILITY_TOPIC, "online");
-    _lastAvailabilityTime = millis();
-  }
-    
-  // status update (with max timespan for 5 minutes)
-  if ((millis() - _lastStatusUpdateTime) > MQTT_STATUS_UPDATE_TIME) {    
-    updateStates();    
-  }
-
-  // wait some
-  delay(LOOP_TIME);
-
-  // MQTT loop
-  MQTT.loop();
-  
-  // keeps wifi connected
-  connectWiFi();  
+  // main loop: nothing here waits, so buttons keep working without network
+  //
+  handleButtons();
+  updateBuzzer();
+  handleNetwork();
+  // let the Wi-fi stack work
+  delay(1);
 }
-
-
 
 //--------------------------------------------------------------------------------------------------
 //
@@ -652,33 +613,74 @@ void loop() {
 //
 //--------------------------------------------------------------------------------------------------
 
-#if (USE_PUSH_BUTTONS == true)
+// interruptions: just take a note, "handleButtons" does the job
+IRAM_ATTR void onLightPushButton() {
+  _lightButtonPressed = true;
+}
 
-  void onLightPushButton() {
-    //
-    // "buddha" lightening button handler: invertd light state (on/off)
-    //  
-    //setRelay(RELAY_BUDDHA_LIGHT_PIN, !_lightOn);
-    if ((millis() - _lastButtonPressTime) > BUTTON_PRESSING_TIME) {
-      _lightOn = !_lightOn;
-      digitalWrite(RELAY_BUDDHA_LIGHT_PIN, (_lightOn ? HIGH : LOW));      
-      _lastButtonPressTime = millis();      
-    }
+IRAM_ATTR void onPumpPushButton() {
+  _pumpButtonPressed = true;
+}
+
+void handleButtons() {
+  //
+  // executes the push buttons actions (ignores the button bounces)
+  //
+  static unsigned long lastLightTime = 0;
+  static unsigned long lastPumpTime = 0;
+
+  if (_lightButtonPressed) {
+    _lightButtonPressed = false;
+    if (millis() - lastLightTime > BUTTON_PRESSING_TIME)
+      setRelay(RELAY_BUDDHA_LIGHT_PIN, !_lightOn);
+    lastLightTime = millis();
   }
+  else if (digitalRead(PUSH_BUTTON_BUDDHA_LIGHT_PIN) == LOW)
+    // still pressed: the contact also bounces when it is released
+    lastLightTime = millis();
 
-  void onPumpPushButton() {
-    //
-    // water pump button handler: invertd pump state (on/off)
-    //  
-    //setRelay(RELAY_WATER_PUMP_PIN, !_pumpOn);
-    if ((millis() - _lastButtonPressTime) > BUTTON_PRESSING_TIME) {
-      _pumpOn = !_pumpOn;
-      digitalWrite(RELAY_WATER_PUMP_PIN, (_pumpOn ? LOW : HIGH));
-      _lastButtonPressTime = millis();      
-    }
+  if (_pumpButtonPressed) {
+    _pumpButtonPressed = false;
+    if (millis() - lastPumpTime > BUTTON_PRESSING_TIME)
+      setRelay(RELAY_WATER_PUMP_PIN, !_pumpOn);
+    lastPumpTime = millis();
   }
+  else if (digitalRead(PUSH_BUTTON_WATER_PUMP_PIN) == LOW)
+    // still pressed: the contact also bounces when it is released
+    lastPumpTime = millis();
+}
 
-#endif
+//--------------------------------------------------------------------------------------------------
+
+void setRelay(byte relayPin, bool state) {
+  //
+  // sets the relay states (on/off)
+  //
+  // parameters:
+  //     relayPin       relay pin number
+  //     state          true for turn on, false for turn off
+  //
+  switch (relayPin) {
+    case RELAY_BUDDHA_LIGHT_PIN:
+      // led light is not a relay: it activates a npn transistor (active HIGH)
+      _lightOn = state;
+      digitalWrite(relayPin, (state ? HIGH : LOW));
+      break;
+    case RELAY_WATER_PUMP_PIN:
+      // relays are active LOW
+      _pumpOn = state;
+      digitalWrite(relayPin, (state ? LOW : HIGH));
+      break;
+    case RELAY_EXTRA_PIN:
+      #if (NUMBER_OF_RELAYS > 1)
+        _relay2On = state;
+        digitalWrite(relayPin, (state ? LOW : HIGH));
+      #endif
+      break;
+  }
+  _statesChanged = true;
+}
+
 //--------------------------------------------------------------------------------------------------
 //
 // MQTT
@@ -688,9 +690,13 @@ void onMessage(char* topic, byte* payload, unsigned int length) {
   //
   // On MQTT message
   //
-  char msg[length + 1];
+  (void)topic;
+  char msg[32];
+  if (length >= sizeof(msg))
+    // there is no such long command
+    return;
   memcpy(msg, payload, length);
-  msg[length] = '\0';  // NULL;
+  msg[length] = '\0';
 
   #if (DEBUG_MODE == true)
     Serial.print(F(" - mqtt command: ["));
@@ -698,244 +704,97 @@ void onMessage(char* topic, byte* payload, unsigned int length) {
     Serial.println(F("]"));
   #endif
 
+  // reports the states after any command
+  _statesChanged = true;
+
   //
   // decode Home Assistant command (MQTT)
   //
   if (strcmp(msg, MQTT_COMMAND_BUDDHA_LIGHT_ON) == 0) {
-    // turns on the "buddha" led lights
     setRelay(RELAY_BUDDHA_LIGHT_PIN, true);
 
   } else if (strcmp(msg, MQTT_COMMAND_BUDDHA_LIGHT_OFF) == 0) {
-    // turns off the "buddha" led lights
     setRelay(RELAY_BUDDHA_LIGHT_PIN, false);
 
   } else if (strcmp(msg, MQTT_COMMAND_WATER_PUMP_ON) == 0) {
-    // turn on the water pump (relay #1)
     setRelay(RELAY_WATER_PUMP_PIN, true);
 
   } else if (strcmp(msg, MQTT_COMMAND_WATER_PUMP_OFF) == 0) {
-    // turn off the water pump (relay #1)
-    setRelay(RELAY_WATER_PUMP_PIN, false);    
+    setRelay(RELAY_WATER_PUMP_PIN, false);
 
   } else if (strcmp(msg, MQTT_COMMAND_RELAY2_ON) == 0) {
-    // turn on the led lights (relay #2)
     setRelay(RELAY_EXTRA_PIN, true);
 
   } else if (strcmp(msg, MQTT_COMMAND_RELAY2_OFF) == 0) {
-    // turn off the led lights (relay #2)
     setRelay(RELAY_EXTRA_PIN, false);
 
   } else if (strcmp(msg, MQTT_COMMAND_DEBUG_BEEP) == 0) {
-    // plays a "beep" sound
     beep(3, 100);
-  
+
   } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY) == 0) {
     // plays random tune
-    int song = random(0, 7);
-    playTune(song);
+    playTune(random(0, 8));
 
   } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY_STAR_WARS) == 0) {
-    // playd the star wars theme
     playTune(0);
 
   } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY_DARTH_VADER) == 0) {
-    // playd the darth vader theme
     playTune(1);
 
   } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY_TETRIS) == 0) {
-    // plays the tetris theme
     playTune(2);
 
   } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY_MARIO) == 0) {
-    // plays the super mario bros theme
     playTune(3);
 
   } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY_GOT) == 0) {
-    // plays the super mario bros theme
     playTune(4);
 
   } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY_GODFATHER) == 0) {
-    // plays the super mario bros theme
-    playTune(5);    
+    playTune(5);
 
   } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY_BRAHMS_LULLABY) == 0) {
-    // plays the super mario bros theme
-    playTune(6);    
+    playTune(6);
 
   } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY_PACHELBEL_CANNON_IN_D) == 0) {
-    // plays the super mario bros theme
-    playTune(7);    
-
-  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_REFRESH) == 0) {
-    // updated mqtt states (debug)
-    updateStates();
-  }  
+    playTune(7);
+  }
+  // remark: "refresh" just needs to publish the states
 }
 
 
-void updateStates() {
+void publishStates() {
   //
   // MQTT publish states update
   //
-  if (MQTT.connected()) {    
+  JsonDocument json;
+  json["light"] = toStr(_lightOn);
+  json["pump"] = toStr(_pumpOn);
+  json["relay2"] = toStr(_relay2On);
+  json["rssi"] = WiFi.RSSI();
+  json["ip"] = WiFi.localIP().toString();
+  json["mac"] = WiFi.macAddress();
 
-    StaticJsonDocument<300> json;
-    json["light"] = toStr(_lightOn);
-    json["pump"] = toStr(_pumpOn);
-    json["relay2"] = toStr(_relay2On);
-    json["rssi"] = WiFi.RSSI();
-    json["ip"] = WiFi.localIP().toString();
-    json["mac"] = getMacAddress();
-        
-    //unsigned int n = measureJson(json) + 1;
-    char message[200];
-    serializeJson(json, message);
-
-    #if (DEBUG_MODE == true)
-        Serial.print(F("mqtt update: "));
-        Serial.println(message);
-    #endif
-    yield();
-
-    MQTT.publish(MQTT_STATUS_TOPIC, message);
-    yield();
-
-    _lastStatusUpdateTime = millis();
-  }  
-}
-
-void connectMQTT() {
-  //
-  // Connects to MQTT broker
-  //
-  while (!MQTT.connected()) {
-    #if (DEBUG_MODE == true)
-        Serial.print(F("connecting to MQTT broker: "));
-        Serial.println(MQTT_BROKER_ADDRESS);
-    #endif
-
-    // retry until connection
-    connectWiFi();
-
-    if (MQTT.connect(MQTT_DEVICE_ID, MQTT_USERNAME, MQTT_PASSWORD)) {
-      #if (DEBUG_MODE == true)
-            Serial.println(F("MQTT broker connected!"));
-      #endif
-      // subscribe to command topic on connection
-      MQTT.subscribe(MQTT_COMMAND_TOPIC);
-      delay(50);
-      MQTT.publish(MQTT_AVAILABILITY_TOPIC, "online");
-      delay(50);
-      updateStates();
-    } else {
-      #if (DEBUG_MODE == true)
-            Serial.println(F("Fail connecting to MQTT broker (retry in 2 secs)."));
-      #endif
-      delay(2000);
-    }
-  }
-}
-
-
-void connectWiFi() {
-  //
-  // connects to WiFi
-  //
-  if (WiFi.status() == WL_CONNECTED)
-    return;
-
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-
-  // retry until connection
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
-    #if (DEBUG_MODE == true)
-        Serial.print(F("."));
-    #endif
-  }
+  char message[256];
+  serializeJson(json, message);
 
   #if (DEBUG_MODE == true)
-    Serial.println();
-    Serial.print(F("WiFi connected: "));
-    Serial.println(WIFI_SSID);
-
-    Serial.print(F(" - IP address: "));
-    Serial.println(WiFi.localIP());
-
-    Serial.print(F(" - MAC: "));
-    Serial.println(getMacAddress());
-    
-    Serial.print(F(" - RSSI [db]: "));
-    Serial.println(WiFi.RSSI());
+    Serial.print(F("mqtt update: "));
+    Serial.println(message);
   #endif
+
+  _statesChanged = false;
+  _lastStatusUpdateTime = millis();
+  MQTT.publish(MQTT_STATUS_TOPIC, message);
 }
 
 //--------------------------------------------------------------------------------------------------
-
-void setRelay(const unsigned int& relayPin, bool state) {
-  //
-  // sets the relay states (on/off)
-  //
-  // parameters:
-  //     relayPin       relay pin number
-  //     state          true for turn on, false for turn off
-  //
-  // handles relays with special behaviour
-  switch (relayPin) {
-    //
-    // "buddha" lights relay
-    //
-    case RELAY_BUDDHA_LIGHT_PIN:      
-      if (_lightOn == state)        
-        return;        
-      _lightOn = state;
-      #if (DEBUG_MODE == true)
-        Serial.print(F("light: "));
-        Serial.println(toStr(state));
-      #endif
-      // led light is not a relay: 
-      // it's activates a npn transistor
-      // therefore, it has a inverted logic
-      state = !state;
-      break;    
-    //
-    // water pump relay (relay #1)
-    //
-    case RELAY_WATER_PUMP_PIN:      
-      if (_pumpOn == state)        
-        return;
-      // set state
-      _pumpOn = state;
-      #if (DEBUG_MODE == true)
-        Serial.print(F("relay pump: "));
-        Serial.println(toStr(state));
-      #endif
-      break;
-    //
-    // relay #2
-    //
-    case RELAY_EXTRA_PIN:      
-      if (_relay2On == state)        
-        return;        
-      _relay2On = state;
-      #if (DEBUG_MODE == true)
-        Serial.print(F("relay #2: "));
-        Serial.println(toStr(state));
-      #endif
-      break;
-  }
-
-  // relays are active LOW
-  digitalWrite(relayPin, (state ? LOW : HIGH));
-
-  // update MQTT states
-  updateStates();
-}
-
-
+//
+// buzzer (nothing here waits: "updateBuzzer" is called on every main loop)
+//
 //--------------------------------------------------------------------------------------------------
 
-void beep(const uint8_t& n = 1, const unsigned long& time = BUZZER_POWER_ON_TIME) {
+void beep(uint8_t n, unsigned long time) {
   //
   // plays a beep sound
   //
@@ -943,80 +802,146 @@ void beep(const uint8_t& n = 1, const unsigned long& time = BUZZER_POWER_ON_TIME
   //     n       number of beeps
   //     time    beep duration (in miliseconds)
   //
-  for (uint8_t i = 0; i < n; i++) {
-    digitalWrite(BUZZER_PIN, HIGH);
-    delay(time);
-    digitalWrite(BUZZER_PIN, LOW);
-    if (n > 1) {
-      delay(time);
-    }
-  }
+  stopTune();
+  _beepTime = time;
+  // each beep has two steps: on / off
+  _beepSteps = n * 2;
+  _buzzerNextTime = millis();
 }
 
-void playTune(unsigned int song = 0) {
+void playTune(unsigned int song) {
   //
-  // Plays the Dart Vader theme (Imperial March) on buzzer
+  // plays a tune by its index: see "melodies"
   //
-  #if (PLAY_TUNES == false)
-    // simple beep
-    beep(200, 4);
-    delay(1000);
+  #if (PLAY_TUNES == true)
+    if (song >= NUMBER_OF_TUNES)
+      return;
+    stopTune();
+    _beepSteps = 0;
+    _tune = song;
+    _tuneNote = 0;
+    _buzzerNextTime = millis();
   #else
-    //
-    // plays some music!
-    //  
-    // sizeof gives the number of bytes, each int value is composed of two bytes (16 bits)
-    // there are two values per note (pitch and duration), so for each note there are four bytes
+    (void)song;
+    beep(4, 200);
+  #endif
+}
 
-    // this calculates the duration of a whole note in ms
-    const int wholenote = (60000 * 4) / tempo[song];
-    int divider = 0, noteDuration = 0;
-       
-    // iterate over the notes of the melody.
-    // Remember, the array is twice the number of notes (notes + durations)
-    for (int currentNote = 0; currentNote < notes[song] * 2; currentNote = currentNote + 2) {
-      
-      divider = pmelodies[song][currentNote + 1];
+void stopTune() {
+  #if (PLAY_TUNES == true)
+    _tune = -1;
+    noTone(BUZZER_PIN);
+  #endif
+  digitalWrite(BUZZER_PIN, LOW);
+}
 
-      if (divider > 0) {
-        // regular note, just proceed
-        noteDuration = (wholenote) / divider;
-      } else if (divider < 0) {
-        // dotted notes are represented with negative durations!!
-        noteDuration = (wholenote) / abs(divider);
-        noteDuration *= 1.5;  // increases the duration in half for dotted notes
-      }
+void updateBuzzer() {
+  //
+  // executes the next step of current beep / tune
+  //
+  if ((long)(millis() - _buzzerNextTime) < 0)
+    // current step is not over
+    return;
 
-      // we only play the note for 90% of the duration, leaving 10% as a pause
-      digitalWrite(BUZZER_PIN, HIGH);
-      tone(buzzer, pmelodies[song][currentNote], noteDuration * 0.9);
-            
-      // Wait for the specief duration before playing the next note.
-      delay(noteDuration);
+  if (_beepSteps > 0) {
+    _beepSteps--;
+    digitalWrite(BUZZER_PIN, (_beepSteps % 2 == 1 ? HIGH : LOW));
+    _buzzerNextTime = millis() + _beepTime;
+    return;
+  }
 
-      // stop the waveform generation before the next note.
-      noTone(buzzer);
-      digitalWrite(BUZZER_PIN, LOW);
+  #if (PLAY_TUNES == true)
+    if (_tune < 0)
+      return;
+    const Melody& melody = MELODIES[_tune];
+    if (_tuneNote >= melody.size) {
+      stopTune();
+      return;
     }
+    const int note = (int16_t)pgm_read_word(&melody.notes[_tuneNote]);
+    const int divider = (int16_t)pgm_read_word(&melody.notes[_tuneNote + 1]);
+    _tuneNote += 2;
+
+    // duration of a whole note (in ms) divided by the note type: negative values are dotted notes (+50%)
+    unsigned long duration = (60000UL * 4) / melody.tempo / abs(divider);
+    if (divider < 0)
+      duration += duration / 2;
+    // we only play the note for 90% of the duration, leaving 10% as a pause
+    if (note == REST)
+      noTone(BUZZER_PIN);
+    else
+      tone(BUZZER_PIN, note, duration * 9 / 10);
+    _buzzerNextTime = millis() + duration;
   #endif
 }
 
 //--------------------------------------------------------------------------------------------------
+//
+// network
+//
+//--------------------------------------------------------------------------------------------------
 
-String getMacAddress() {
+void handleNetwork() {
   //
-  // Gets current MAC address
+  // keeps Wi-fi and MQTT connections alive.
   //
-  byte mac[6];
-  WiFi.macAddress(mac);
-  
-  return String(mac[5], HEX) + String(":") + String(mac[4], HEX) + String(":") + String(mac[3], HEX) + 
-    String(":") + String(mac[2], HEX) + String(":") + String(mac[1], HEX) + String(":") + String(mac[0], HEX);
+  // It never waits for the network: buttons should keep working without internet!
+  // (Wi-fi reconnection is automatic: see "setup")
+  //
+  if (WiFi.status() != WL_CONNECTED)
+    return;
+
+  if (!MQTT.connected()) {
+    if (_lastConnectionTime != 0 && millis() - _lastConnectionTime < MQTT_RETRY_TIME)
+      return;
+    _lastConnectionTime = millis();
+    connectMQTT();
+    return;
+  }
+
+  MQTT.loop();
+
+  // sends MQTT "availability" message
+  if (millis() - _lastAvailabilityTime > MQTT_AVAILABILITY_TIME) {
+    MQTT.publish(MQTT_AVAILABILITY_TOPIC, "online", true);
+    _lastAvailabilityTime = millis();
+  }
+
+  // status update: on changes or at each 5 minutes
+  if (_statesChanged || millis() - _lastStatusUpdateTime > MQTT_STATUS_UPDATE_TIME)
+    publishStates();
 }
 
-String toStr(const bool& value) {
+void connectMQTT() {
+  //
+  // Connects to MQTT broker (just one attempt)
+  //
+  #if (DEBUG_MODE == true)
+    Serial.print(F("connecting to MQTT broker: "));
+    Serial.println(MQTT_BROKER_ADDRESS);
+  #endif
+
+  // the broker itself sends the "offline" message if this device disappears (last will)
+  if (MQTT.connect(MQTT_DEVICE_ID, MQTT_USERNAME, MQTT_PASSWORD, MQTT_AVAILABILITY_TOPIC, 0, true, "offline")) {
+    #if (DEBUG_MODE == true)
+      Serial.println(F("MQTT broker connected!"));
+    #endif
+    MQTT.subscribe(MQTT_COMMAND_TOPIC);
+    MQTT.publish(MQTT_AVAILABILITY_TOPIC, "online", true);
+    _lastAvailabilityTime = millis();
+    _statesChanged = true;
+  } else {
+    #if (DEBUG_MODE == true)
+      Serial.print(F("Fail connecting to MQTT broker: "));
+      Serial.println(MQTT.state());
+    #endif
+  }
+}
+
+const char* toStr(bool value) {
   //
   // Encodes a boolean value as "on"/"off" string
   //
-  return String(value? F("on") : F("off"));
+  return (value ? "on" : "off");
 }
+
