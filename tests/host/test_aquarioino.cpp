@@ -543,6 +543,26 @@ static void testInvalidCommands() {
   CHECK(_timers[MAX_NUMBER_OF_TIMERS - 1].active);
 }
 
+static void testSetCommands() {
+  begin("set commands");
+  command("set temp max: 30.5");
+  CHECK(fabs(_temperatureMax - 30.5) < 0.01);
+  for (const char* text : {"set temp max: 40", "set temp max: abc", "set temp max: ", "set temp max: 29x", "set temp max: nan", "set temp max: 25", "set color: 1"})
+    command(text);
+  CHECK(fabs(_temperatureMax - 30.5) < 0.01);
+  command("set temp min: 25");
+  command("set ph max: 8");
+  command("set ph min: 7");
+  command("set feeder turns: 3");
+  CHECK(fabs(_temperatureMin - 25) < 0.01 && fabs(_phMax - 8) < 0.01 && fabs(_phMin - 7) < 0.01 && _feederTurns == 3);
+  command("set feeder turns: 0");
+  command("set feeder turns: 11");
+  CHECK(_feederTurns == 3);
+  command("time: 25 12 2026 21 43 07");
+  run(1);
+  CHECK(_now.day() == 25 && _now.hour() == 21 && _now.minute() == 43);
+}
+
 static void testTimeSynchronization() {
   begin("time synchronization");
   send(MQTT_TIME_SYNC_TOPIC, "25 12 2026 21 43 07");
@@ -642,6 +662,7 @@ int main() {
   testInvalidBounds();
   testPersistence();
   testInvalidCommands();
+  testSetCommands();
   testTimeSynchronization();
   testStatesMessage();
   testMissingHardware();

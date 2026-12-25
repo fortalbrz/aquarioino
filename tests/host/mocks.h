@@ -23,6 +23,7 @@ typedef uint8_t byte;
 #define PROGMEM
 #define strcmp_P strcmp
 #define strstr_P strstr
+#define strncmp_P strncmp
 #define sscanf_P sscanf
 #define snprintf_P snprintf
 #define bitRead(value, bit) (((value) >> (bit)) & 0x01)

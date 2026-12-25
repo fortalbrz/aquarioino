@@ -603,6 +603,9 @@ class TextLine : public Print {
     using Print::write;
 };
 
+// values that can be changed by home assistant
+enum Setting : byte { SETTING_TEMP_MAX, SETTING_TEMP_MIN, SETTING_PH_MAX, SETTING_PH_MIN, SETTING_FEEDER_TURNS };
+
 //
 // wiring checks
 //
@@ -687,6 +690,7 @@ bool testComponents();
   void onButtonCommand(HAButton* sender);
   void onNumberChange(HANumeric value, HANumber* sender);
   bool synchronizeTime(const char* message);
+  bool changeSetting(Setting setting, float value);
   bool executeMqttCommand(char* command);
 #endif
 
@@ -2368,19 +2372,16 @@ void loadDefaultTimers() {
     //
     if (!value.isSet())
       return;
-    const float number = value.toFloat();
-    const bool validTemperature = (number >= TEMP_MIN && number <= TEMP_MAX);
-    const bool validPh = (number >= PH_MIN && number <= PH_MAX);
-    if (sender == &lblTemperatureMin && validTemperature && number < _temperatureMax)
-      _temperatureMin = number;
-    else if (sender == &lblTemperatureMax && validTemperature && number > _temperatureMin)
-      _temperatureMax = number;
-    else if (sender == &lblPhMax && validPh && number > _phMin)
-      _phMax = number;
-    else if (sender == &lblPhMin && validPh && number < _phMax)
-      _phMin = number;
-    else if (sender == &lblFeederTurns && number >= 1 && number <= FEEDER_TURNS_MAX)
-      _feederTurns = (byte)number;
+    if (sender == &lblTemperatureMax)
+      changeSetting(SETTING_TEMP_MAX, value.toFloat());
+    else if (sender == &lblTemperatureMin)
+      changeSetting(SETTING_TEMP_MIN, value.toFloat());
+    else if (sender == &lblPhMax)
+      changeSetting(SETTING_PH_MAX, value.toFloat());
+    else if (sender == &lblPhMin)
+      changeSetting(SETTING_PH_MIN, value.toFloat());
+    else if (sender == &lblFeederTurns)
+      changeSetting(SETTING_FEEDER_TURNS, value.toFloat());
   }
 
   const char* stateText() {
@@ -2624,6 +2625,28 @@ void loadDefaultTimers() {
     #endif
   }
 
+  bool changeSetting(Setting setting, float value) {
+    //
+    // changes an alarm bound or the feeder turns (send "save" to keep it after a restart), returns false for
+    // refused values
+    //
+    const bool validTemperature = (value >= TEMP_MIN && value <= TEMP_MAX);
+    const bool validPh = (value >= PH_MIN && value <= PH_MAX);
+    if (setting == SETTING_TEMP_MAX && validTemperature && value > _temperatureMin)
+      _temperatureMax = value;
+    else if (setting == SETTING_TEMP_MIN && validTemperature && value < _temperatureMax)
+      _temperatureMin = value;
+    else if (setting == SETTING_PH_MAX && validPh && value > _phMin)
+      _phMax = value;
+    else if (setting == SETTING_PH_MIN && validPh && value < _phMax)
+      _phMin = value;
+    else if (setting == SETTING_FEEDER_TURNS && value >= 1 && value <= FEEDER_TURNS_MAX)
+      _feederTurns = (byte)value;
+    else
+      return false;
+    return true;
+  }
+
   bool executeMqttCommand(char* command) {
     //
     // executes a text command (case insensitive), returns false for invalid commands
@@ -2706,6 +2729,30 @@ void loadDefaultTimers() {
       const byte relay = relayByName(parameters);
       setOverride(relay, turnOn);
       return relay < RELAY_SIZE;
+    }
+
+    if (strcmp_P(command, PSTR("time")) == 0)
+      // time: [dd] [MM] [yyyy] [hh] [mm] [ss]
+      return synchronizeTime(parameters);
+
+    if (strncmp_P(command, PSTR("set "), 4) == 0) {
+      // set [name]: [value]
+      char* end;
+      const float value = strtod(parameters, &end);
+      if (end == parameters || *end != '\0')
+        return false;
+      const char* name = command + 4;
+      if (strcmp_P(name, PSTR("temp max")) == 0)
+        return changeSetting(SETTING_TEMP_MAX, value);
+      if (strcmp_P(name, PSTR("temp min")) == 0)
+        return changeSetting(SETTING_TEMP_MIN, value);
+      if (strcmp_P(name, PSTR("ph max")) == 0)
+        return changeSetting(SETTING_PH_MAX, value);
+      if (strcmp_P(name, PSTR("ph min")) == 0)
+        return changeSetting(SETTING_PH_MIN, value);
+      if (strcmp_P(name, PSTR("feeder turns")) == 0)
+        return changeSetting(SETTING_FEEDER_TURNS, value);
+      return false;
     }
 
     unsigned int id, hourOn, minuteOn, hourOff, minuteOff;

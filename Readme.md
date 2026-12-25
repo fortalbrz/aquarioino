@@ -469,6 +469,9 @@ Temperatures are accepted from 10 to 32 celsius (TEMP_MIN and TEMP_MAX) and pH f
   - "delete timer: [timer id]": delete timer by timer "id" (e.g. 4)
   - "delete all timers": deletes all relay timers (warning: all timers will be erased)
   - "default timers": sets default relay timers (i.e. timers "factory reset", warning: all timers will be erased)
+  - "set temp max: [celsius]", "set temp min: [celsius]", "set ph max: [pH]", "set ph min: [pH]": changes the alarm bounds ("save" to keep it after a power loss)
+  - "set feeder turns: [turns]": changes the number of stepper motor feeder turns
+  - "time: [dd] [MM] [yyyy] [hh] [mm] [ss]": adjusts the clock (the same as **ha/datetime**)
   - "save": saves current configurations on EEPROM
   - "states": publishes internal states at topic **aquarioino/state** (see bellow)
 
@@ -586,9 +589,10 @@ mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "enabl
 mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "default timers"
 ```
 
-Alarm bounds and feeder turns are changed on home assistant ([numbers](#mqtt-configurations-numbers)) and need to be saved in order to survive a power loss:
+Alarm bounds and feeder turns (also available as home assistant [numbers](#mqtt-configurations-numbers)) need to be saved in order to survive a power loss:
 
 ```
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "set temp max: 29.5"
 mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "save"
 ```
 
