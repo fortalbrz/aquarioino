@@ -222,7 +222,7 @@ And creates a file "*[mqtt.yaml](https://github.com/fortalbrz/aquarioino/blob/ma
         device_class: "outlet"
         icon: mdi:power-plug
 
-**remark**: older versions of this file used "*retain: true*" on switches: the broker keeps the last command and sends it again at each reconnection. After updating, clear them once (publish an empty message with the "*retain*" flag at **wellspring/cmd**).
+**remark**: older versions of this file used "*retain: true*" on switches: see [clearing old retained commands](#clearing-old-retained-commands).
 
 
 ## MQTT topics:
@@ -252,6 +252,62 @@ And creates a file "*[mqtt.yaml](https://github.com/fortalbrz/aquarioino/blob/ma
 
 
 
+### MQTT commands (ready to use)
+
+The commands bellow use the *mosquitto* clients ([download](https://mosquitto.org/download/); on Debian / Ubuntu: `sudo apt install mosquitto-clients`). Replace *BROKER_IP*, *MQTT_USER* and *MQTT_PASS* by the same values set on the sketch (without user and password on the broker, removes `-u` and `-P`).
+
+Watch everything that the solution publishes (keep it running on another terminal):
+
+```
+mosquitto_sub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t "wellspring/#" -v
+```
+
+Operation:
+
+```
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t wellspring/cmd -m "refresh"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t wellspring/cmd -m "pump on"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t wellspring/cmd -m "pump off"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t wellspring/cmd -m "light on"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t wellspring/cmd -m "light off"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t wellspring/cmd -m "relay2 on"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t wellspring/cmd -m "relay2 off"
+```
+
+Sounds:
+
+```
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t wellspring/cmd -m "beep"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t wellspring/cmd -m "play"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t wellspring/cmd -m "play brahms"
+```
+
+**[IMPORTANT]** never publish commands with the "*retain*" flag (`-r`): the broker would send them again at each reconnection, and that may turn on a pump by itself.
+
+### Clearing old retained commands
+
+Older versions of *mqtt.yaml* used "*retain: true*" on the switches. **After loading the new *mqtt.yaml* on home assistant**, clears the old command from the broker (just once):
+
+```
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t wellspring/cmd -r -n
+```
+
+In order to check it: this command should show nothing (it ends after 3 seconds, a "timed out" message is ok):
+
+```
+mosquitto_sub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t wellspring/cmd --retained-only -W 3 -v
+```
+
+Without the *mosquitto* clients: on home assistant, go to *Developer tools* > *Actions*, choose "*mqtt.publish*" and runs it (YAML mode) with:
+
+```yaml
+action: mqtt.publish
+data:
+  topic: wellspring/cmd
+  payload: ""
+  retain: true
+```
+
 ### Configuration flags
   
 
@@ -267,6 +323,15 @@ And creates a file "*[mqtt.yaml](https://github.com/fortalbrz/aquarioino/blob/ma
 | PLAY_TUNES                 | true    | enables play music themes (disables to not assembly the buzzer)                               |
 | USE_PUSH_BUTTONS           | true    | enables play tactile push buttons (disables to not assembly the push buttons)                 |
 | NUMBER_OF_RELAYS           | 2       | 1 for single relay module, 2 for 2-channels relay module                                      |
+| MQTT_COMMAND_TOPIC         |         | MQTT topic for commands (default: "wellspring/cmd")                                           |
+| MQTT_STATUS_TOPIC          |         | MQTT topic for states (default: "wellspring/status")                                          |
+| MQTT_AVAILABILITY_TOPIC    |         | MQTT topic for availability (default: "wellspring/available")                                 |
+| MQTT_STATUS_UPDATE_TIME    | 300000  | maximum time to send the states, in miliseconds (5 min)                                       |
+| MQTT_AVAILABILITY_TIME     | 60000   | time to send the availability, in miliseconds (1 min)                                         |
+| MQTT_RETRY_TIME            | 15000   | time between MQTT connection attempts, in miliseconds                                         |
+| MQTT_CONNECT_TIMEOUT       | 2000    | maximum time waiting for the MQTT broker, in miliseconds                                      |
+| SERIAL_BAUDRATE            | 9600    | serial monitor baud rate (debug)                                                              |
+| BUTTON_PRESSING_TIME       | 300     | time to avoid double button press, in miliseconds                                             |
 | DEBUG_MODE                 | false   | true to debug on serial monitor (debug), false otherwise                                      |
 
 

@@ -29,6 +29,7 @@
   4. [Calibrate](#ph-calibration) the pH sensor.
   5. The feeder now really follows its default timers (07:00, 12:00 and 18:00): change them if needed.
   6. Saved configurations (EEPROM) of older versions are ignored: timers and alarm bounds start with the default values.
+  7. *Betta.ino* and *wellspring.ino* only: update *mqtt.yaml* and clear the old retained command ([betta.ino](bettaino/README.md#clearing-old-retained-commands), [wellspring.ino](wellspring/README.md#clearing-old-retained-commands)).
 
 ### Change log
 
@@ -246,6 +247,8 @@ These rules are always on, and neither the timers nor home assistant can overrid
 
 **remark**: the "water reposition" pump relay uses the pin 13, that is also the builtin led: the arduino bootloader blinks it for a moment at each power on / reset, before the sketch starts. If that is a problem, move it to any free pin (RELAY_WATER_REPOSITION_PUMP_PIN).
 
+**remark**: the PWC refill ends when the "sump" sensor detects water again (or at its time limit). If that is below your usual water level, moves the sensor up or completes the water by hand.
+
 ### Who controls the relays?
 
 Timers, thermostat and water levels decide the relays states. A command (push button, home assistant switch or MQTT) is kept until the next automatic change: e.g., lights turned off at 15:00 keep off until the next day, when the light timer turns on again. "restart" discards all commands.
@@ -264,6 +267,33 @@ The local forecast uses the "barometric tendency", i.e., how much the pressure h
 
 
 # Configuration flags
+
+### What must be changed
+
+Most of the flags work with their default values. Before uploading the sketch, checks at least:
+
+```cpp
+// network
+#define MQTT_BROKER_ADDRESS "192.168.0.10"   // your MQTT broker ip
+#define MQTT_USERNAME  "mqtt-user"           // your MQTT user
+#define MQTT_PASSWORD  "mqtt-pass"           // your MQTT password
+#define USE_ETHERNET_ENC28J60 true           // false for W5100 / W5500 modules
+
+// water safety: measure your pumps! (in miliseconds)
+#define WATER_REPOSITION_MAX_TIME 300000UL   // evaporation refill
+#define PWC_DRAIN_MAX_TIME 1200000UL         // PWC: drain
+#define PWC_SUMP_MAX_TIME 300000UL           // PWC: empty the sump
+#define PWC_REFILL_MAX_TIME 1800000UL        // PWC: refill
+
+// sensors
+#define PH_NEUTRAL_VOLTAGE 2.50              // see "pH calibration"
+#define PH_VOLTAGE_PER_UNIT 0.18             // see "pH calibration"
+#define ALTITUDE_METERS 0                    // your altitude
+```
+
+**[IMPORTANT]** do not publish the sketch with your real passwords (e.g., on a GitHub fork).
+
+### All flags
 
 | flag / macro                         | default            | description                                                                                                                               |
 |--------------------------------------|--------------------|-------------------------------------------------------------------------------------------------------------------------------------------|
@@ -312,6 +342,16 @@ The local forecast uses the "barometric tendency", i.e., how much the pressure h
 | PH_VOLTAGE_PER_UNIT                  | 0.18               | pH sensor voltage drop for each pH unit - see [pH calibration](#ph-calibration)                                                           |
 | ALTITUDE_METERS                      | 0                  | your altitude in meters (sea level pressure)                                                                                              |
 | LAMBDA_EWMA                          | 0.96               | exponential weighted mean average (EWMA) lambda (used on averaged measurements)                                                           |
+| FEEDER_TURNS_MAX                     | 10                 | maximum number of stepper motor feeder turns                                                                                              |
+| CONTROL_TIME                         | 100                | period of the water levels, PWC, safety and relays checking (in miliseconds)                                                              |
+| CLOCK_TIME                           | 1000               | period of the clock and timers checking (in miliseconds)                                                                                  |
+| SENSORS_TIME                         | 5000               | period of the temperature, pH, humidity and pressure readings (in miliseconds)                                                            |
+| DISPLAY_PAGE_TIME                    | 5000               | how long each LCD page is shown (in miliseconds)                                                                                          |
+| PRESSURE_HISTORY_TIME                | 1800000            | period of the weather station samples (default: 30 min)                                                                                   |
+| NETWORK_RETRY_TIME                   | 30000              | time between ethernet / MQTT connection attempts (in miliseconds)                                                                         |
+| NETWORK_DHCP_TIMEOUT                 | 5000               | maximum time waiting for an ip address (in miliseconds)                                                                                   |
+| NETWORK_CONNECT_TIMEOUT              | 2000               | maximum time waiting for the MQTT broker (in miliseconds)                                                                                 |
+| BUTTON_DEBOUNCE_TIME                 | 50                 | push buttons debounce (in miliseconds)                                                                                                    |
 | DEBUG_MODE                           | false              | enable/disables serial debugging messages                                                                                                 |
 | DEBUG_LCD_ROUTINE                    | false              | runs testing routine for LCD display (shows a test message)                                                                               |
 | DEBUG_RTC_ROUTINE                    | false              | runs testing routine for RTC (shows current time)                                                                                         |
@@ -478,6 +518,67 @@ The solution will be discoverable as MQTT device with:
                  payload_template: "{{ now().timestamp() | timestamp_custom('%d %m %Y %H %M %S') }}"
            mode: single
 ```
+
+### MQTT commands (ready to use)
+
+The commands bellow use the *mosquitto* clients ([download](https://mosquitto.org/download/); on Debian / Ubuntu: `sudo apt install mosquitto-clients`). Replace *BROKER_IP*, *MQTT_USER* and *MQTT_PASS* by the same values set on the sketch (without user and password on the broker, removes `-u` and `-P`).
+
+Watch everything that the solution publishes (keep it running on another terminal):
+
+```
+mosquitto_sub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t "aquarioino/#" -v
+```
+
+Operation:
+
+```
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "states"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "feed"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "pwc"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "manual"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "off"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "restart"
+```
+
+Relays ("light", "heater", "filter", "cooler", "repo", "sump", "drain" and "feed"):
+
+```
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "turn on: light"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "turn off: light"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "relays off"
+```
+
+**[IMPORTANT]** "relays on" also turns on the "drain" and "water reposition" pumps: use it only for testing, with someone near the tank.
+
+Timers (they are saved on EEPROM automatically; the "timer id" is shown by the "states" command):
+
+```
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "add timer: 08 00 18 30 light"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "add timer: 12 00 00 00 feed"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "update timer: 4 09 00 17 00"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "disable timer: 4"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "enable timer: 4"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "delete timer: 4"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "disable timers"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "enable timers"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "disable feeder"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "enable feeder"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "default timers"
+```
+
+Alarm bounds and feeder turns are changed on home assistant ([numbers](#mqtt-configurations-numbers)) and need to be saved in order to survive a power loss:
+
+```
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "save"
+```
+
+Clock adjustment by hand (*day month year hour minute second*), if there is no home assistant [automation](#mqtt-topics) for it:
+
+```
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t ha/datetime -m "31 12 2026 23 59 00"
+```
+
+**[IMPORTANT]** never publish commands with the "*retain*" flag (`-r`): the broker would send them again at each reconnection, and that may turn on a pump by itself.
 
 ## Circuit wiring
 

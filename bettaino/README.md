@@ -296,7 +296,7 @@ And creates a file "*[mqtt.yaml](https://github.com/fortalbrz/aquarioino/blob/ma
           device_class: "problem"
           icon: mdi:water-alert
 
-**remark**: older versions of this file used "*retain: true*" on switches: the broker keeps the last command and sends it again at each reconnection. After updating, clear them once (publish an empty message with the "*retain*" flag at **bettaino/cmd**).
+**remark**: older versions of this file used "*retain: true*" on switches: see [clearing old retained commands](#clearing-old-retained-commands).
 
 
 ## MQTT topics:
@@ -338,6 +338,77 @@ And creates a file "*[mqtt.yaml](https://github.com/fortalbrz/aquarioino/blob/ma
 
 
 
+### MQTT commands (ready to use)
+
+The commands bellow use the *mosquitto* clients ([download](https://mosquitto.org/download/); on Debian / Ubuntu: `sudo apt install mosquitto-clients`). Replace *BROKER_IP*, *MQTT_USER* and *MQTT_PASS* by the same values set on the sketch (without user and password on the broker, removes `-u` and `-P`).
+
+Watch everything that the solution publishes (keep it running on another terminal):
+
+```
+mosquitto_sub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t "bettaino/#" -v
+```
+
+Operation:
+
+```
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t bettaino/cmd -m "refresh"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t bettaino/cmd -m "feed"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t bettaino/cmd -m "light on"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t bettaino/cmd -m "light off"
+```
+
+Pumps ("repo enable" also releases the pump after a time limit failure):
+
+```
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t bettaino/cmd -m "sump enable"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t bettaino/cmd -m "sump disable"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t bettaino/cmd -m "repo enable"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t bettaino/cmd -m "repo disable"
+```
+
+Alarm and sounds:
+
+```
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t bettaino/cmd -m "alarm on"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t bettaino/cmd -m "alarm off"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t bettaino/cmd -m "beep"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t bettaino/cmd -m "play mario"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t bettaino/cmd -m "emergency on"
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t bettaino/cmd -m "emergency off"
+```
+
+Back to the automatic operation, after the debug commands "relays on/off" or "sensor off":
+
+```
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t bettaino/cmd -m "sensor on"
+```
+
+**[IMPORTANT]** never publish commands with the "*retain*" flag (`-r`): the broker would send them again at each reconnection, and that may turn on a pump by itself.
+
+### Clearing old retained commands
+
+Older versions of *mqtt.yaml* used "*retain: true*" on the switches. **After loading the new *mqtt.yaml* on home assistant**, clears the old command from the broker (just once):
+
+```
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t bettaino/cmd -r -n
+```
+
+In order to check it: this command should show nothing (it ends after 3 seconds, a "timed out" message is ok):
+
+```
+mosquitto_sub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t bettaino/cmd --retained-only -W 3 -v
+```
+
+Without the *mosquitto* clients: on home assistant, go to *Developer tools* > *Actions*, choose "*mqtt.publish*" and runs it (YAML mode) with:
+
+```yaml
+action: mqtt.publish
+data:
+  topic: bettaino/cmd
+  payload: ""
+  retain: true
+```
+
 ### Configuration flags
   
 
@@ -353,6 +424,18 @@ And creates a file "*[mqtt.yaml](https://github.com/fortalbrz/aquarioino/blob/ma
 | ENABLE_WATER_REPOSITION    | true    | enables/disables the water reposition pump                                                    |
 | USE_WATER_LEVEL_SENSOR     | true    | enables/disables the water level sensor (protects the sump pump)                              |
 | WATER_REPOSITION_MAX_TIME  | 300000  | maximum run of the water reposition pump, in miliseconds (5 min)                              |
+| MQTT_COMMAND_TOPIC         |         | MQTT topic for commands (default: "bettaino/cmd")                                             |
+| MQTT_STATUS_TOPIC          |         | MQTT topic for states (default: "bettaino/state")                                             |
+| MQTT_AVAILABILITY_TOPIC    |         | MQTT topic for availability (default: "bettaino/available")                                   |
+| MQTT_STATUS_UPDATE_TIME    | 300000  | maximum time to send the states, in miliseconds (5 min)                                       |
+| MQTT_AVAILABILITY_TIME     | 60000   | time to send the availability, in miliseconds (1 min)                                         |
+| MQTT_RETRY_TIME            | 15000   | time between MQTT connection attempts, in miliseconds                                         |
+| MQTT_CONNECT_TIMEOUT       | 2000    | maximum time waiting for the MQTT broker, in miliseconds                                      |
+| SERIAL_BAUDRATE            | 9600    | serial monitor baud rate (debug)                                                              |
+| BUTTON_SINGLE_PUSH_TIME    | 300     | feeder pulse and time to avoid double button press, in miliseconds                            |
+| WATER_SENSOR_LOW_LEVEL_TIME | 1000    | the sensor must report "low" for this long to be trusted, in miliseconds                      |
+| WATER_SENSOR_HIGH_LEVEL_TIME | 20000   | the sensor must report "ok" for this long (refill margin), in miliseconds                     |
+| LOOP_TIME                  | 200     | period of the water level checking, in miliseconds                                            |
 | DEBUG_MODE                 | false   | true to debug on serial monitor (debug), false otherwise                                      |
 | WIRING_TEST_MODE           | false   | enables/disables a wiring test routine                                                        |
 | PLAY_TUNES                 | true    | enables play music themes                                                                     |
