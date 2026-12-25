@@ -4,7 +4,7 @@
 
 ## Arduino Aquarium Automation (with Home Assistant) 
 
-**(with Arduino Mega 2560 Pro Mini and NodeMCU ESP-32)**
+**(with Arduino Mega 2560 Pro Mini)**
 
   - Making off video: version 2.0 ([version 1.0](https://youtu.be/3CjU-o5LTEI))
   - Overview video: version 2.0 ([version 1.0](https://youtu.be/8RszBkeuUlk))
@@ -21,8 +21,27 @@
   - [Wellspring.ino](https://github.com/fortalbrz/aquarioino/tree/main/wellspring): small "Buddha" water fountain (with a aquarium water pump and led lights)
 
 
+### Upgrading from version 2.0
+
+  1. **Move the heater relay wire (*In* pin) from pin 20 to pin 22 before flashing.** Pin 20 is the I2C data line (*SDA*) used by the clock and by the barometer: the heater relay was switching at each reading.
+  2. Install the "EthernetENC" library (see [flashing the code](#flashing-the-code)).
+  3. Measure how long your pumps need to work and adjust the [time limits](#safety).
+  4. [Calibrate](#ph-calibration) the pH sensor.
+  5. The feeder now really follows its default timers (07:00, 12:00 and 18:00): change them if needed.
+  6. Saved configurations (EEPROM) of older versions are ignored: timers and alarm bounds start with the default values.
+
 ### Change log
 
+   - version 2.1: safety and reliability
+     - **[IMPORTANT] heater relay moved from pin 20 to pin 22**: see [upgrading](#upgrading-from-version-20)
+     - non-blocking main loop: buttons, water levels and MQTT are always being checked (even during a PWC)
+     - [safety limits](#safety) for pumps and heater
+     - ENC28J60 ethernet module really works (uses the "EthernetENC" library)
+     - pH sensor readings (it was a fixed value)
+     - new home assistant entities: water levels, alarm, weather forecast and pumps switches
+     - timers and alarm bounds are saved on EEPROM
+     - timers over midnight (e.g., 20:00 to 05:00)
+     - automated tests
    - version 2.0: IoT 
      - home assistant integration (MQTT)
      - 200 programmable timers
@@ -41,9 +60,9 @@
      
 
 ## Features:
-- fully integrated with home assistant (MQTT) or standalone functionality (*optional, see [config flags](https:/github.com/fortalbrz/aquarioino/blob/main/README.md#configuration-flags)*)
-- automation of the partial water change (PWC) routine (*optional, see [config flags](https:/github.com/fortalbrz/aquarioino/blob/main/README.md#configuration-flags)*)
-- automation of water replenishment, due evaporation losses (*optional, see [config flags](https:/github.com/fortalbrz/aquarioino/blob/main/README.md#configuration-flags)*)
+- fully integrated with home assistant (MQTT) or standalone functionality (*optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*)
+- automation of the partial water change (PWC) routine (*optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*)
+- automation of water replenishment, due evaporation losses (*optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*)
 - lightning and UV filter turn on/off timers (*optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*)
 - water temperature control (heating/cooler fan) (*optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*)
 - pH measurement (*optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*)
@@ -92,10 +111,12 @@
  - [1 barometer sensor BMP180](https://produto.mercadolivre.com.br/MLB-1335729819-barmetro-bmp180-sensor-de-presso-e-temperatura-arduino-_JM) (*optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*)
  - [1 pH sensor PH4502C](https://produto.mercadolivre.com.br/MLB-1894057619-modulo-sensor-de-ph-ph4502c-com-eletrodo-sonda-bnc-arduino-_JM) (*optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*)
  - [1 relay module with 8 channels (5v)](https://produto.mercadolivre.com.br/MLB-1758954385-modulo-rele-rele-5v-8-canais-para-arduino-pic-raspberry-pi-_JM) (*optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*)
- - [2 float water level sensors](https://produto.mercadolivre.com.br/MLB-1540418150-sensor-de-nivel-de-agua-boia-para-arduino-esp8266-esp32-_JM) and 2 x resistors 220 olhm  (*optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*)
+ - [2 float water level sensors](https://produto.mercadolivre.com.br/MLB-1540418150-sensor-de-nivel-de-agua-boia-para-arduino-esp8266-esp32-_JM) and 2 x resistors 10k olhm (pull-down)  (*optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*)
  - [1 cooler fan 12v](https://produto.mercadolivre.com.br/MLB-777458962-micro-ventilador-80x80x25-gc-fan-cooler-12v-015a-80mm-_JM) (*optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*)
  - [2 immersible flow water pump](https://produto.mercadolivre.com.br/MLB-2205913740-motor-bomba-submersa-para-aquario-fontes-agua-bivolt-_JM) (cheap / low flow pump of around 3w - *optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*)
  - [1 external water pump 12v](https://produto.mercadolivre.com.br/MLB-2138007025-mini-bomba-6v-a-12v-agua-ar-vacuo-aquario-rs-385-_JM) (*water / air / vacuum*, i.e. "water reposition" pump - *optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*)
+ - 1 real time clock module RTC DS3231 (*optional, but required by timers*)
+ - 1 ethernet module ENC28J60 (or W5100 / W5500) (*optional, required by home assistant integration*)
  - [1 LCD 16 x 2 display module](https://produto.mercadolivre.com.br/MLB-2679096309-display-lcd-16x2-1602-fundo-verde-_JM) and 1 trimpot 10k olhm (*optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*) 
  - [6 tactile push button keys](https://produto.mercadolivre.com.br/MLB-1858468268-kit-10x-chave-tactil-push-button-6x6x5mm-arduino-eletrnica-_JM) and 6 x resistors 1k olhm (*optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*)
  - [6 female recessed sockets](https://produto.mercadolivre.com.br/MLB-1844503844-6-tomada-embutir-fmea-preta-3-pinos-10a-painel-aparelho-_JM) (*optional: pretty relay outputs on wooden case...*) 
@@ -113,8 +134,8 @@
 ## Flashing the code
 
    - the *Arduino Mega Pro Mini* uses the USB/serial IC *CH340G*, so it's necessary to install the Windows driver: 
-       - [CH340G driver](http:|bit.ly/44WdzVF) (windows 11 compatible)
-       - driver installation instructions ([pt-BR](http:|bit.ly/3ZqIqc0))
+       - [CH340G driver](https://bit.ly/44WdzVF) (windows 11 compatible)
+       - driver installation instructions ([pt-BR](https://bit.ly/3ZqIqc0))
    - Download [Arduino IDE](https://www.arduino.cc/en/software) (2.0) 
    - uses a micro USB cable to connect to the Arduino and select the "Arduino Mega or Mega 2560" board in the IDE ("*Tools*" -> "*Board*").
    - in the library manager, select and install:
@@ -125,6 +146,10 @@
        - "DHT sensor library" by Adafruit
        - "RTClib" by Adafruit
        - "home-assistant-integration" by David Chyrzynsky
+       - "EthernetENC" by Juraj Andrassy (for ENC28J60 modules) or "Ethernet" by Arduino (for W5100 / W5500 modules - also sets the flag USE_ETHERNET_ENC28J60 as false)
+   - changes the [configuration flags](#configuration-flags) at the beginning of the sketch ([aquarioino.ino](https://github.com/fortalbrz/aquarioino/blob/main/aquarioino/aquarioino.ino)) and upload it
+
+   Tested versions (compilation): OneWire 2.3.8, LiquidCrystal 1.0.7, DallasTemperature 4.1.0, Adafruit BMP085 1.2.4, DHT 1.4.7, RTClib 2.1.4, home-assistant-integration 2.1.0, EthernetENC 2.0.5 and Ethernet 2.0.2.
 
 
  
@@ -140,20 +165,20 @@ The water levels sensors are used for:
 The water levels sensors are optional, in the sense that their use can be disabled using the [configuration flags](https://github.com/fortalbrz/aquarioino#configuration-flags). 
 However, the features above will be suppressed. As shown in the figure bellow, the sensors are expected to be mounted as *closed* for full water level and *opened* for low water level. 
 
-![water sensor](https://github.com/fortalbrz/aquarioino/blob/main/water_level_sensor_001.jpg?raw=true)
+![water sensor](https://github.com/fortalbrz/aquarioino/blob/main/img/water_level_sensor_001.jpg?raw=true)
 
 ### Pumps and sensors schema
 
 The figure bellow, shows the main solution components with focus on water pumps and water level sensors:
 
-![solution diagram](https://github.com/fortalbrz/aquarioino/blob/main/water_level_diagram.png?raw=true)
+![solution diagram](https://github.com/fortalbrz/aquarioino/blob/main/img/water_level_diagram.png?raw=true)
 
-- **"drain" pump** and **"drain" water level sensor** are mounted at aquarium/fisk tank as show (with the "drain" water level sensors at maximum aquarium level)
+- **"drain" pump** and **"drain" water level sensor** are mounted at aquarium/fisk tank as show (with the "drain" water level sensor at the level where the PWC should stop draining, e.g., 30% below the normal level)
 - **"sump" pump** and **"sump" water level sensor** are mounted at sump tank as show (with the "sump" water level sensors at minimum level for sump pump safety)
 - **"water reposition" pump** is mounted a external water container ("water reposition tank)
 
-The **"drain" water level sensor** and **"water reposition" pump** work together in the automation of water replenishment due evaporation losses (*optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*). 
-Whenever the water level drops (at water level sensor), the water reposition pump pushes more water into the fisk tank (keeping it stable).
+The **"sump" water level sensor** and **"water reposition" pump** work together in the automation of water replenishment due evaporation losses (*optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*). 
+Evaporation lowers the sump level: whenever it drops below the sensor, the water reposition pump pushes more water into the fisk tank, that overflows into the sump. The sump pump is turned off meanwhile.
 This feature is optional and can be disabled using the [configuration flags](https://github.com/fortalbrz/aquarioino#configuration-flags). 
 In that case, "water reposition container", "water reposition pump" and the water level sensor can be dismissed. 
 Notice that the flow performance demand over the "water reposition pump" is very low, and a really cheap / low flow pump (~ 3w) is strongly recommended.  
@@ -161,11 +186,16 @@ Notice that the flow performance demand over the "water reposition pump" is very
 As expected, the **"sump" pump** pushed water from sump back into fisk tank. The **"sump" water sensor level** 
 turn of the sump pump case water level is to low (preventing it from running without water).
 
-More over, **"sump" pump**, **"sumo" water level sensor**, **"drain" pump** and **"drain" water level sensor** 
+More over, **"sump" pump**, **"sump" water level sensor**, **"drain" pump** and **"drain" water level sensor** 
 work together in the automation of the partial water change (PWC) routine (*optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*). 
-Using a ingenious teamwork, the solution perform 2 main steps:
-   - *step 1*: removes dirt water from aquarium / fisk tank into waste/sink
-   - *step 2*: pushes water from the external water container (with conditioned water) into aquarium / fisk tank, until the original water level.
+Using a ingenious teamwork, the solution perform 3 steps:
+   - *step 1*: "drain" pump removes dirt water from aquarium / fisk tank into waste/sink, until the "drain" sensor is low
+   - *step 2*: "sump" pump moves the sump water into the aquarium / fisk tank, until the "sump" sensor is low
+   - *step 3*: "water reposition" pump pushes water from the external water container (with conditioned water) into aquarium / fisk tank, until it overflows into the sump and the "sump" sensor closes again
+
+Heater, UV filter and cooler are off during the PWC. It can be aborted at any time ("turn off", "restart" or "manual cleaning").
+
+**remark**: the water is restored up to the "sump" sensor, because there is no sensor to measure anything above it. If your sump usually works far above the sensor, complete it by hand (or mount the sensor closer to the normal level).
 
 This feature is also optional and can be disabled using the [configuration flags](https://github.com/fortalbrz/aquarioino#configuration-flags). 
 In that case, "water reposition container", "water reposition pump", "drain" pump and "drain" water level sensor can be dismissed. 
@@ -196,8 +226,41 @@ The simpler way of do the "mechanical" parts of the feeder is to fix and small p
 Make one hole (transversal) in the bottle in order to pass the food as the bottle rotates,  
 like [this](https://www.instructables.com/Simplest-Automatic-Fish-Feeder/) or [this](https://www.instructables.com/Arduino-Fish-Feeder/). 
 Alternatively, you can use any kind of [drill](https://hackaday.com/2014/10/14/diy-auto-fish-feeder-feeds-fish-automatically/) or even [wire](https://flourishingplants.com/how-to-make-an-automatic-fish-feeder-with-simple-materials/) do drive the food.
-In this step up, the relay pin (RELAY_FEEDER_PIN) is free to be used as an extra relay for any application 
-(the same if feeding routine is disabled at all - ENABLE_FEEDING false).
+
+**remark**: if the feeding routine is disabled at all (ENABLE_FEEDING false), the relay pin (RELAY_FEEDER_PIN) is free to be used as an extra relay for any application.
+
+## Safety
+
+These rules are always on, and neither the timers nor home assistant can override them:
+
+| failure                               | protection                                                                                                        |
+|---------------------------------------|-------------------------------------------------------------------------------------------------------------------|
+| sump without water                    | sump pump and heater are turned off                                                                               |
+| water temperature sensor is broken    | heater is turned off (after 3 invalid readings, ~15 s)                                                            |
+| water is too hot                      | heater is turned off and cooler is turned on                                                                      |
+| water level sensor is broken / flood  | "drain" and "water reposition" pumps have a maximum running time. Then the pump is blocked until "restart" (or until it is turned on by hand) |
+| water container is empty              | same as above                                                                                                     |
+| clock, ethernet, MQTT or Wi-fi is off | everything else keeps working (without a clock the timers are suspended)                                          |
+
+**[IMPORTANT]** the default time limits do not know the size of your aquarium. Measure how long each pump needs and set WATER_REPOSITION_MAX_TIME, PWC_DRAIN_MAX_TIME, PWC_SUMP_MAX_TIME and PWC_REFILL_MAX_TIME just above it: e.g., a 300 L/h pump moves 25 L in 5 minutes. For the same reason, a water container that is not larger than what your floor can tolerate is always a good idea.
+
+**remark**: the "water reposition" pump relay uses the pin 13, that is also the builtin led: the arduino bootloader blinks it for a moment at each power on / reset, before the sketch starts. If that is a problem, move it to any free pin (RELAY_WATER_REPOSITION_PUMP_PIN).
+
+### Who controls the relays?
+
+Timers, thermostat and water levels decide the relays states. A command (push button, home assistant switch or MQTT) is kept until the next automatic change: e.g., lights turned off at 15:00 keep off until the next day, when the light timer turns on again. "restart" discards all commands.
+
+## pH calibration
+
+The PH4502C module gives a voltage around 2.5 V for pH 7.0, that drops for higher pH values. Every probe is different:
+
+  1. disconnect the probe and short the BNC connector (center and border): adjusts the trimpot closer to the BNC until reading 2.5 V at the "Po" pin;
+  2. puts the probe in a pH 7.0 buffer solution, waits a few minutes, and set the voltage at "Po" as **PH_NEUTRAL_VOLTAGE**;
+  3. repeats with a pH 4.0 buffer solution and set **PH_VOLTAGE_PER_UNIT** as *(voltage at pH 4.0 - voltage at pH 7.0) / 3*.
+
+## Weather forecast
+
+The local forecast uses the "barometric tendency", i.e., how much the pressure has changed over the last 3 hours (there is no forecast until then). It is a rule of thumb: in the tropics the normal daily variation of the pressure is about as large as the smaller limits, so expects some "light rain" false alarms.
 
 
 # Configuration flags
@@ -206,6 +269,7 @@ In this step up, the relay pin (RELAY_FEEDER_PIN) is free to be used as an extra
 |--------------------------------------|--------------------|-------------------------------------------------------------------------------------------------------------------------------------------|
 | USE_LCD_DISPLAY                      | true               | enables/disables LCD display (disable it to not use the LCD display)                                                                      |
 | USE_HOME_ASSISTANT                   | true               | enables/disables home assistant integration (disable it to not use the LAN ethernet module)                                               |
+| USE_ETHERNET_ENC28J60                | true               | true for ENC28J60 ethernet module, false for W5100 / W5500 modules                                                                        |
 | USE_WATER_PH_SENSOR                  | true               | enables/disables water pH sensor (disable it to not use the Ph4502c sensor)                                                               |
 | USE_WATER_TEMPERATURE_SENSOR         | true               | enables/disables water temperature sensor (disable it to not use the DS18B20 temperature sensor)                                          |
 | USE_AIR_TEMPERATURE_SENSOR           | true               | enables/disables air temperature and humidity sensor (disable it to not use the DHT11 sensor)                                             |
@@ -236,7 +300,18 @@ In this step up, the relay pin (RELAY_FEEDER_PIN) is free to be used as an extra
 | FEEDER_STEPPER_MOTOR_PULSER_PER_TURN | 200                | number of pulses per turn on stepper motor feeder (see above), requires FEEDING_AS_PUSH_BUTTON false                                      |
 | STEPPER_MOTOR_DELAY                  | 700                | time delay (in microseconds) between the motor steps (use it for change the rotation speed), requires FEEDING_AS_PUSH_BUTTON false        |
 | FEEDER_TURNS                         | 1                  | default number of stepper motor feeder turns (complete cycles), requires FEEDING_AS_PUSH_BUTTON false                                     |
-| LAMBDA_EWMA                          | 0.95               | exponential weighted mean average (EWMA) lambda (used on averaged measurements)                                                           |
+| FEEDER_PUSH_TIME                     | 300                | how long the external feeder button is kept "pressed" (in miliseconds), requires FEEDING_AS_PUSH_BUTTON true                              |
+| WATER_SENSOR_LOW_LEVEL_TIME          | 1000               | the water level sensor must report "low" for this long to be trusted (in miliseconds)                                                     |
+| WATER_SENSOR_HIGH_LEVEL_TIME         | 20000              | the water level sensor must report "ok" for this long to be trusted (in miliseconds), i.e., the refill margin                             |
+| WATER_REPOSITION_MAX_TIME            | 300000             | maximum run of the "water reposition" pump on evaporation refill (default: 5 min) - see [safety](#safety)                                 |
+| PWC_DRAIN_MAX_TIME                   | 1200000            | maximum run of the "drain" pump (default: 20 min) - see [safety](#safety)                                                                 |
+| PWC_SUMP_MAX_TIME                    | 300000             | PWC: maximum time to empty the sump (default: 5 min)                                                                                      |
+| PWC_REFILL_MAX_TIME                  | 1800000            | PWC: maximum run of the "water reposition" pump (default: 30 min) - see [safety](#safety)                                                 |
+| TEMPERATURE_HYSTERESIS               | 0.3                | cooler stops this much below the maximum temperature (celsius)                                                                            |
+| PH_NEUTRAL_VOLTAGE                   | 2.50               | pH sensor voltage at pH 7.0 - see [pH calibration](#ph-calibration)                                                                       |
+| PH_VOLTAGE_PER_UNIT                  | 0.18               | pH sensor voltage drop for each pH unit - see [pH calibration](#ph-calibration)                                                           |
+| ALTITUDE_METERS                      | 0                  | your altitude in meters (sea level pressure)                                                                                              |
+| LAMBDA_EWMA                          | 0.96               | exponential weighted mean average (EWMA) lambda (used on averaged measurements)                                                           |
 | DEBUG_MODE                           | false              | enable/disables serial debugging messages                                                                                                 |
 | DEBUG_LCD_ROUTINE                    | false              | runs testing routine for LCD display (shows a test message)                                                                               |
 | DEBUG_RTC_ROUTINE                    | false              | runs testing routine for RTC (shows current time)                                                                                         |
@@ -262,9 +337,14 @@ The solution will be discoverable as MQTT device with:
 | Tank pH                | sensor.aquarioino_water_ph_sensor          | water pH                     |
 | Air Temperature        | sensor.aquarioino_air_temperature_sensor   | air temperature (celsius)    |
 | Humidity               | sensor.aquarioino_air_humidity_sensor      | air humidity (%)             |
-| Atmospheric Pressure   | sensor.aquarioino_air_pressure_sensor      | atmospheric pressure (mPa)   |
+| Atmospheric Pressure   | sensor.aquarioino_air_pressure_sensor      | atmospheric pressure (hPa)   |
 | Tank State             | sensor.aquarioino_state_sensor             | running / off / pwc / manual |
 | Weather Forecast       | sensor.aquarioino_weather_forecast_sensor  | local weather forecasting    |
+| Tank Alarm             | sensor.aquarioino_alarm_sensor             | "ok" or the current alarm    |
+| Tank Low Water Level   | binary_sensor.aquarioino_drain_low_level_sensor | "drain" water level sensor |
+| Sump Low Water Level   | binary_sensor.aquarioino_sump_low_level_sensor  | "sump" water level sensor  |
+
+**remark**: the *uid* column shows the entity identifiers. Home assistant may choose another *entity_id*, based on device and entity names.
 
 ## MQTT switches and buttons
 
@@ -274,6 +354,9 @@ The solution will be discoverable as MQTT device with:
 | Tank Heater          | switch.aquarioino_heater_switch          | heater switch (on/off)                                |
 | Tank Cooler          | switch.aquarioino_cooler_switch          | cooler switch (on/off)                                |
 | Tank UV Filter       | switch.aquarioino_uv_filter_switch       | UV filter switch (on/off)                             |
+| Tank Sump Pump       | switch.aquarioino_sump_pump_switch       | sump pump switch (on/off)                             |
+| Tank Drain Pump      | switch.aquarioino_drain_pump_switch      | "drain" pump switch (on/off)                          |
+| Tank Water Reposition Pump | switch.aquarioino_reposition_pump_switch | "water reposition" pump switch (on/off)         |
 | Tank Timers          | switch.aquarioino_timers_switch          | timers switch (enables/disables timers)               |
 | Tank Feeder          | switch.aquarioino_feeder_timers_switch   | feeder timers switch (enables/disables feeding)       |
 | Tank Feed            | button.aquarioino_feed_button            | feed the fishes button                                |
@@ -298,10 +381,10 @@ The solution will be discoverable as MQTT device with:
 
 ## MQTT topics
 
-- **aquarioino/available**: sensors availability ("*online*" / "*offline*")
-- **aquarioino/cmd**: pushes commands to solution
+- **aquarioino/state/f024afe632a4/avty_t**: sensors availability ("*online*" / "*offline*"), where *f024afe632a4* is the MAC address set on the sketch
+- **aquarioino/cmd**: pushes commands to solution (up to 63 characters, not case sensitive)
   - "off": turn off the solution ("restart" to go back)
-  - "restart": reboot the solution
+  - "restart": back to normal operation (also acknowledges failures and releases blocked pumps)
   - "pwc": starts the water partial change (PWC) routine
   - "manual": enter the "manual cleaning" state ("restart" to go back)
   - "feed": feeds the fishes
@@ -310,12 +393,12 @@ The solution will be discoverable as MQTT device with:
   - "enable/disable timers": enables/disables relay timers
   - "enable/disable feeder": enables/disables feeding timers
   - "relays on/off": turn on/off all relays   
-  - "enable/disable timer: [timer id]": disable timer by timer "id" (see "states" for gets "timer id", e.g., 4)
+  - "enable/disable timer: [timer id]": enables/disables timer by timer "id" (see "states" for gets "timer id", e.g., 4)
   - "add timer: [hh] [mm] [hh] [mm] [relay name]": adds new relay timer with parameters:
     - turn on hour [hh] (in range 0 to 23, e.g., 12)
     - turn on minute [mm] (in range 0 to 59, e.g., 30)
     - turn off hour [hh] (in range 0 to 23, e.g., 14)
-    - turn off minute [mm] (in range 0 to 59, e.g., 00)
+    - turn off minute [mm] (in range 0 to 59, e.g., 00) - turn off may be on the next day, e.g., 20:00 to 05:00
     - relay name: "light", "heater", "filter", "cooler", "repo", "sump", "drain", "feed" (feeder timers ignores the turn off data and executes once at turn on data)
   - "update timer: [timer id] [hh] [mm] [hh] [mm]": updates relay timer by timer "id"
     - timer id: see "states" for gets "timer id" (e.g., 4)
@@ -329,80 +412,54 @@ The solution will be discoverable as MQTT device with:
   - "save": saves current configurations on EEPROM
   - "states": publishes internal states at topic **aquarioino/state** (see bellow)
 
-- **aquarioino/state**: retrieves states as json
-   ```
+- **aquarioino/state**: retrieves states as json, after the "states" command (values are *null* if the sensor is not available). Each measure has 4 values: current, "_max", "_min" and "_avg"
+   ```json
         {
+           "state": "running",
+           "alarm": "ok",
            "timers_enabled": "on",
            "feeding_timers_enabled": "on",
-           "feeder_turns": 1
-           "temp": 26.3,
-           "temp_max": 29.3,
-           "temp_min": 23.3,
-           "temp_avg": 27.3,
-           "ph": 6.8,
-           "ph_max": 6.9,
-           "ph_min": 6.7,
-           "ph_avg": 6.8,
-           "air_temp": 28.3,
-           "air_temp_max": 31.3,
-           "air_temp_min": 23.3,
-           "air_temp_avg": 27.3,
-           "humidity": 68,
-           "humidity_max": 80,
-           "humidity_min": 48,
-           "humidity_avg": 71,
-           "pressure": 1004,
-           "pressure_max": 1080,
-           "pressure_min": 1001,
-           "pressure_avg": 1040,
-           "altitude": 80,
-           "sealevel_pressure": 1040,
+           "feeder_turns": 1,
+           "temp": 26.3, "temp_max": 29.3, "temp_min": 23.3, "temp_avg": 27.3,
+           "ph": 6.8, "ph_max": 6.9, "ph_min": 6.7, "ph_avg": 6.8,
+           "air_temp": 28.3, "air_temp_max": 31.3, "air_temp_min": 23.3, "air_temp_avg": 27.3,
+           "humidity": 68.0, "humidity_max": 80.0, "humidity_min": 48.0, "humidity_avg": 71.0,
+           "pressure": 1004.0, "pressure_max": 1010.0, "pressure_min": 1001.0, "pressure_avg": 1005.0,
+           "altitude": 80.0, "altitude_max": 90.0, "altitude_min": 70.0, "altitude_avg": 80.0,
+           "sealevel_pressure": 1013.0, "sealevel_pressure_max": 1015.0, "sealevel_pressure_min": 1010.0, "sealevel_pressure_avg": 1013.0,
            "relays": {
                 "light": "on",
                 "heater": "on",
                 "filter": "off",
-                "cooler": "off", 
+                "cooler": "off",
+                "sump": "on",
                 "repo": "off",
-                "sump": "off",
                 "drain": "off",
                 "feed": "off"
            },
            "timers": {
+                "timer_00": {
+                     "id": 0,
+                     "enabled": "on",
+                     "relay": "light",
+                     "turn on": "06:00:00",
+                     "turn off": "23:00:00"},
                 "timer_01": {
                      "id": 1,
-                     "enabled": "on", 
-                     "relay": "light", 
-                     "turn on": "06:00:00", 
-                     "turn off": "23:00:00"},
-                 "timer_02": {
-                     "id": 2,
-                     "enabled": "on", 
-                     "relay": "filter", 
-                     "turn on": "08:00:00", 
+                     "enabled": "on",
+                     "relay": "filter",
+                     "turn on": "08:00:00",
                      "turn off": "15:00:00"},
-                 "timer_03": {
-                     "id": 3,
-                     "enabled": "on", 
-                     "relay": "feed", 
-                     "turn on": "07:00:00", 
-                     "turn off": "00:00:00"},
-                 "timer_04": {
-                     "id": 4,
-                     "enabled": "on", 
-                     "relay": "feed", 
-                     "turn on": "12:00:00", 
+                "timer_02": {
+                     "id": 2,
+                     "enabled": "on",
+                     "relay": "feed",
+                     "turn on": "07:00:00",
                      "turn off": "00:00:00"}
-                 "timer_05": {
-                     "id": 5,
-                     "enabled": "on", 
-                     "relay": "feed", 
-                     "turn on": "18:00:00", 
-                     "turn off": "00:00:00"}                    
-                 ...           
-           },   
+           }
         }
    ```
-   
+
 - **ha/datetime**: (optional) creates a automation on home assistant in order to synchronize data & time with the solution
 
 ```
@@ -434,7 +491,7 @@ The solution will be discoverable as MQTT device with:
 |                  | LCD_PIN_D5                           | 4             | LCD pin 12 (see LCD connections bellow)                                                                  |
 |                  | LCD_PIN_D6                           | 3             | LCD pin 13 (see LCD connections bellow)                                                                  |
 |                  | LCD_PIN_D7                           | 2             | LCD pin 14 (see LCD connections bellow)                                                                  |
-| Relay            | RELAY_HEATER_PIN                     | 20            | heater relay pin (normally open, from 110vac to case power plug)                                         |
+| Relay            | RELAY_HEATER_PIN                     | 22            | heater relay pin (normally open, from 110vac to case power plug)                                         |
 |                  | RELAY_LIGHTS_PIN                     | 19            | lights relay pin (normally open, from 110vac to case power plug)                                         |
 |                  | RELAY_FILTER_UV_PIN                  | 18            | UV filter relay pin (normally open, from 110vac to case power plug)                                      |
 |                  | RELAY_SUMP_PUMP_PIN                  | 17            | sump pump relay pin (normally open, from 110vac to case power plug)                                      |
@@ -442,19 +499,22 @@ The solution will be discoverable as MQTT device with:
 |                  | RELAY_WATER_REPOSITION_PUMP_PIN      | 13            | water reposition pump relay pin (normally open, from 12vdc power source to water reposition pump)        |
 |                  | RELAY_COOLER_FAN_PIN                 | 14            | cooler relay pin (normally open, 12vdc power source into cooler fan terminal)                            |
 |                  | RELAY_FEEDER_PIN                     | 15            | feeder relay pin (normally open, to boch terminal of external feeder 'feed' push button)                 |
-| Water Level      | DRAIN_WATER_LOW_LEVEL_SENSOR_PIN     | 23            | "drain" water level sensor terminal (pull-up, i.e, other terminal to 10k olhms resistor and then Vcc)    |
-|                  | SUMP_WATER_LOW_LEVEL_SENSOR_PIN      | 24            | "sump" water level sensor terminal (pull-up, i.e, other terminal to 10k olhms resistor and then Vcc)     |
-| Sensors          | WATER_TEMPERATURE_SENSOR_DS18B20_PIN | 7             | sensor DS18B20 (analog) - see all sensor connections bellow                                              |
-|                  | AIR_TEMPERATURE_SENSOR_DHT11_PIN     | 8             | sensor DHT11   (analog) - see all sensor connections bellow                                              |
-|                  | AIR_PRESSURE_SENSOR_BMP180_PIN_SDA   | 20            | sensor BMP180  (analog - Arduino Mega 2560) - see all sensor connections bellow                          |
-|                  | AIR_PRESSURE_SENSOR_BMP180_PIN_SCL   | 21            | sensor BMP180  (analog - Arduino Mega 2560) - see all sensor connections bellow                          |
-|                  | WATER_PH_SENSOR_PH450C_PIN           | 6             | sensor Ph4502c (analog) - see all sensor connections bellow                                              |
-| Buttons and leds | PUSH_BUTTON_TURN_OFF_PIN             | 25            | tactile button (pull-up, i.e, other terminal to 10k olhms resistor and then Vcc): turn off button        |
-|                  | PUSH_BUTTON_RESTART_PIN              | 26            | tactile button (pull-up, i.e, other terminal to 10k olhms resistor and then Vcc): restart button         |
-|                  | PUSH_BUTTON_LIGHTS_PIN               | 27            | tactile button (pull-up, i.e, other terminal to 10k olhms resistor and then Vcc): turn on lights button  |
-|                  | PUSH_BUTTON_PWC_ROUTINE_PIN          | 28            | tactile button (pull-up, i.e, other terminal to 10k olhms resistor and then Vcc): pwc button             |
-|                  | PUSH_BUTTON_MANUAL_CLEANING_PIN      | 39            | tactile button (pull-up, i.e, other terminal to 10k olhms resistor and then Vcc): manual cleaning button |
-|                  | PUSH_BUTTON_FEEDING_PIN              | 30            | tactile button (pull-up, i.e, other terminal to 10k olhms resistor and then Vcc): manual feeding button  | 
+| Water Level      | DRAIN_WATER_LOW_LEVEL_SENSOR_PIN     | 23            | "drain" water level sensor terminal 1 and 10k olhms resistor to Gnd (pull-down); sensor terminal 2 to 5v    |
+|                  | SUMP_WATER_LOW_LEVEL_SENSOR_PIN      | 24            | "sump" water level sensor terminal 1 and 10k olhms resistor to Gnd (pull-down); sensor terminal 2 to 5v     |
+| Sensors          | WATER_TEMPERATURE_SENSOR_DS18B20_PIN | 7             | sensor DS18B20 (digital) - see all sensor connections bellow                                              |
+|                  | AIR_TEMPERATURE_SENSOR_DHT11_PIN     | 8             | sensor DHT11   (digital) - see all sensor connections bellow                                              |
+|                  | (I2C - SDA, fixed)                   | 20            | sensor BMP180 and clock DS3231 (I2C) - see all sensor connections bellow                          |
+|                  | (I2C - SCL, fixed)                   | 21            | sensor BMP180 and clock DS3231 (I2C) - see all sensor connections bellow                          |
+|                  | WATER_PH_SENSOR_PH450C_PIN           | A6            | sensor Ph4502c (analog) - see all sensor connections bellow                                              |
+| Buttons and leds | PUSH_BUTTON_TURN_OFF_PIN             | 25            | tactile button (other terminal to Gnd, internal pull-up): turn off button        |
+|                  | PUSH_BUTTON_RESTART_PIN              | 26            | tactile button (other terminal to Gnd, internal pull-up): restart button         |
+|                  | PUSH_BUTTON_LIGHTS_PIN               | 27            | tactile button (other terminal to Gnd, internal pull-up): turn on lights button  |
+|                  | PUSH_BUTTON_PWC_ROUTINE_PIN          | 28            | tactile button (other terminal to Gnd, internal pull-up): pwc button             |
+|                  | PUSH_BUTTON_MANUAL_CLEANING_PIN      | 39            | tactile button (other terminal to Gnd, internal pull-up): manual cleaning button |
+|                  | PUSH_BUTTON_FEEDING_PIN              | 30            | tactile button (other terminal to Gnd, internal pull-up): manual feeding button  | 
+| Stepper motor    | STEPPER_MOTOR_STEP_PIN               | 31            | stepper motor driver "STEP" (only if FEEDING_AS_PUSH_BUTTON is false)                                    |
+|                  | STEPPER_MOTOR_DIRECTION_PIN          | 32            | stepper motor driver "DIR" (only if FEEDING_AS_PUSH_BUTTON is false)                                     |
+| Ethernet         | ETHERNETMODULE_PIN_CS                | 10            | ENC28J60 "CS" - see ethernet connections bellow                                                          |
 
  
 ### LCD pin outs
@@ -481,8 +541,8 @@ The solution will be discoverable as MQTT device with:
 
 | Pin      | Connection     |
 |----------|----------------|
-| 1 (SCL)  | Arduino Pin 20 |
-| 2 (SDA)  | Arduino Pin 21 |
+| 1 (SCL)  | Arduino Pin 21 |
+| 2 (SDA)  | Arduino Pin 20 |
 | 3 (vcc)  | 5v             |
 | 4 (gnd)  | Gnd            | 
 
@@ -503,6 +563,47 @@ The solution will be discoverable as MQTT device with:
 | 3  | no connection                     |
 | 4  | Gnd                               |
 
+### Air pressure sensor (BMP180)
+
+| Pin | Connection                         |
+|-----|------------------------------------|
+| VIN | 5v (3.3v if there is no regulator) |
+| GND | Gnd                                |
+| SCL | Arduino Pin 21                     |
+| SDA | Arduino Pin 20                     |
+
+### Water pH sensor (PH4502C)
+
+| Pin       | Connection     |
+|-----------|----------------|
+| V+        | 5v             |
+| G (both)  | Gnd            |
+| Po        | Arduino Pin A6 |
+| Do and To | no connection  |
+
+### Ethernet module (ENC28J60)
+
+| Pin      | Connection                                                       |
+|----------|------------------------------------------------------------------|
+| VCC      | 3.3v (or 5v, only if the module has its own regulator)           |
+| GND      | Gnd                                                              |
+| SI       | Arduino Pin 51 (MOSI)                                            |
+| SO       | Arduino Pin 50 (MISO)                                            |
+| SCK      | Arduino Pin 52                                                   |
+| CS       | Arduino Pin 10                                                   |
+| INT, RST | no connection                                                    |
+
+## Development
+
+The main loop never waits: each job (water levels, clock, sensors, display, network) runs on its own period, so all of them seem to run at the same time (cooperative multitasking). The exceptions are short and known: the feeder pulse (~0.3 s) and the network connection (some seconds, never while the "drain" or "water reposition" pumps are running). Please, do not use *delay* on new features.
+
+The sketch can be tested without hardware: [tests/host](https://github.com/fortalbrz/aquarioino/tree/main/tests/host) runs the real code on a computer, with simulated sensors, pumps, water and clock. It only requires [uv](https://docs.astral.sh/uv/):
+
+```
+uv run tests/host/run.py
+```
+
+All sketches are also compiled (with several configuration flags) by GitHub Actions at each pull request.
 
 ## Furthermore
 
@@ -512,8 +613,8 @@ Timers and alarms can be programmed (number entities and/or home assistant comma
 
 | macro                        | value (default) | description                                         |
 |------------------------------|-----------------|-----------------------------------------------------|
-| DEFAULT_ALARM_BOUND_TEMP_MAX | 26.0            | minimum water temperature in Celsius (alarm/heater) |
-| DEFAULT_ALARM_BOUND_TEMP_MIN | 29.1            | maximum water temperature in Celsius (alarm/cooler) |
+| DEFAULT_ALARM_BOUND_TEMP_MAX | 29.1            | maximum water temperature in Celsius (alarm/cooler) |
+| DEFAULT_ALARM_BOUND_TEMP_MIN | 26.0            | minimum water temperature in Celsius (alarm)        |
 | DEFAULT_ALARM_BOUND_PH_MAX   | 8.9             | maximum Ph (alarm)                                  |
 | DEFAULT_ALARM_BOUND_PH_MIN   | 7.5             | minimum Ph (alarm)                                  |
 | DEFAULT_TIMER_LIGHT_ON       | 6               | light turn on time (hour of the day)                |               
@@ -533,4 +634,4 @@ MIT licence:
    - https://github.com/fortalbrz/gardenino: automated garden robot with arduino and home assistant
 
 ---
- 2023 - Jorge Albuquerque (jorgealbuquerque@gmail.com)
+ 2023 - 2026 - Jorge Albuquerque (jorgealbuquerque@gmail.com)

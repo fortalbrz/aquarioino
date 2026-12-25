@@ -9,7 +9,7 @@
 
 </center>
 
-[Home Assistant](https://home-assistant.io) is free and open-source software used for home automation. It serves as an integration platform and smart home hub, allowing users to control smart home devices. This project objective is to control and integrate a fisk tank with Home Assistant using the [MQTT]((https://www.home-assistant.io/integrations/mqtt/)) protocol. The MQTT (aka MQ Telemetry Transport) is a machine-to-machine or "*Internet of Things*" connectivity protocol on top of TCP/IP. It allows extremely lightweight publish/subscribe messaging transport.
+[Home Assistant](https://home-assistant.io) is free and open-source software used for home automation. It serves as an integration platform and smart home hub, allowing users to control smart home devices. This project objective is to control and integrate a fisk tank with Home Assistant using the [MQTT](https://www.home-assistant.io/integrations/mqtt/) protocol. The MQTT (aka MQ Telemetry Transport) is a machine-to-machine or "*Internet of Things*" connectivity protocol on top of TCP/IP. It allows extremely lightweight publish/subscribe messaging transport.
 
  - **Video**: **[YouTube](https://youtu.be/uQc_9umpfpI)** [pt]
 
@@ -30,7 +30,11 @@
 
 ### Water Replenishment (due evaporation loses):
 
-This routine uses a water level sensor to refill the fisk tank with clean water (from an external container) when the water level is low.
+This routine uses a water level sensor to refill the fisk tank with clean water (from an external container) when the water level is low. The sump pump is turned off meanwhile.
+
+**[IMPORTANT]** the "water reposition" pump never runs longer than **WATER_REPOSITION_MAX_TIME** (default: 5 minutes): if the sensor fails, or the container is empty, the pump is blocked (and the alarm sounds) until the water level is ok or the command "*repo enable*" is received. Measure how long your pump needs and set the limit just above it!
+
+Buttons, pumps and alarm keep working without Wi-fi or MQTT broker.
 
 
 ## MQTT broker
@@ -60,15 +64,13 @@ This project should communicate with a MQTT broker (e.g., *mosquitto broker*), i
 ## Circuit Wiring Instruction (step by step):
 
 
-![project resources](https://github.com/fortalbrz/aquarioino/blob/main/bettaino/img/wiring_diagram.png?raw=true)
-
 [[wiring diagram](https://www.circuito.io/app?components=513,13322,360216,442979)]:
   - power:
     - NodeMCU (GND) -> power supply 5vdc (negative/Gnd)
     - NodeMCU (Vin) -> power supply 5vdc (positive/Vcc)
   - relays (4-channels module):
-    - Relay 4 ch (VCC) -> power supply 5vdc (negative/Gnd)
-    - Relay 4 ch (GND) -> power supply 5vdc (positive/Vcc)
+    - Relay 4 ch (VCC) -> power supply 5vdc (positive/Vcc)
+    - Relay 4 ch (GND) -> power supply 5vdc (negative/Gnd)
     - Relay 4 ch (In 1) -> NodeMCU (D4)
     - Relay 4 ch (In 2) -> NodeMCU (D5)
     - Relay 4 ch (In 3) -> NodeMCU (D6)
@@ -82,13 +84,13 @@ This project should communicate with a MQTT broker (e.g., *mosquitto broker*), i
     - tactile push button "FEED" terminal 2 (NC) -> -5 V power source (GND)
     - NodeMCU "D2" -> tactile push button "LIGHT" terminal 1 (NC)
     - tactile push button "LIGHT" terminal 2 (NC) -> -5 V power source (GND)
-  - water level sensor (*optional*, see **ENABLE_WATER_REPOSITION** configuration flag):
+  - water level sensor (*optional*, see **USE_WATER_LEVEL_SENSOR** configuration flag):
     - NodeMCU "A0" -> water level sensor terminal 1
     - water level sensor terminal 2 -> NodeMCU (3.3V)
     - NodeMCU "A0" -> resistor 10k ohms "C" terminal 1
     - resistor 10k ohms "C" terminal 2 -> NodeMCU "GND"
+  - buzzer  (*optional*, see **PLAY_TUNES** configuration flag)
     - NodeMCU "D3" -> resistor 1k ohms terminal 1
-  - buzzer  (*optional*, see **PLAY_TUNE** configuration flag)
     - resistor 1k ohms terminal 2 -> BC548 transistor base (pin 2 - leg at middle)
     - BC548 transistor collector (pin 1 - left leg) -> buzzer 5v negative terminal (-)
     - buzzer 5v positive terminal (+) -> +5 V power source (Vcc)
@@ -114,12 +116,14 @@ This project should communicate with a MQTT broker (e.g., *mosquitto broker*), i
   - [CH340g USB/Serial driver](https://bit.ly/44WdzVF) (windows 11 compatible driver)  
   - driver install instructions ([pt](https://bit.ly/3ZqIqc0))
 
-The ESP-01 module should be programed with the sketch with the [Arduino IDE](https://www.arduino.cc/en/software):
+The NodeMCU should be programed with the sketch with the [Arduino IDE](https://www.arduino.cc/en/software):
   - go to File > Preferences
   - on "Additional boards manager", set the value "http://arduino.esp8266.com/stable/package_esp8266com_index.json"
   - go to Tools > Board > Board Manager
   - search for "**ESP8266**"
-  - install the ESP8266 Community package ("**esp8266**" by *ESP8266 Community*)//   
+  - install the ESP8266 Community package ("**esp8266**" by *ESP8266 Community*)
+  - go to Tools > Manage Libraries and install "**PubSubClient**" (by *Nick O'Leary*) and "**ArduinoJson**" (by *Benoit Blanchon*, version 7)
+  - changes Wi-fi, MQTT and the others [configuration flags](#configuration-flags) at the beginning of the sketch
   - select board "**NodeMCU 1.0 (ESP-12E Module)**" and connected COM port (checks at Windows "device manager")
   - select Sketch > Upload
 
@@ -154,6 +158,7 @@ And creates a file "*[mqtt.yaml](https://github.com/fortalbrz/aquarioino/blob/ma
           # Fish tank - low water level: on/off
           #
           name: "Fish Tank Low Water Level"
+          unique_id: aquarium_home_low_water_level
           state_topic: "bettaino/state"
           value_template: "{{ value_json.water_low }}"
           payload_on: "on"
@@ -165,6 +170,7 @@ And creates a file "*[mqtt.yaml](https://github.com/fortalbrz/aquarioino/blob/ma
           qos: 0
           device_class: "problem"
           icon: mdi:hydraulic-oil-level
+
       - switch:
           #
           # Fish tank lights: on/off
@@ -186,9 +192,10 @@ And creates a file "*[mqtt.yaml](https://github.com/fortalbrz/aquarioino/blob/ma
           enabled_by_default: true
           optimistic: false
           qos: 0
-          retain: true
+          retain: false
           device_class: "outlet"
           icon: mdi:spotlight-beam
+
       - switch:
           #
           # Fish tank (home) - enables low water level to stop sump pump: on/off
@@ -210,9 +217,10 @@ And creates a file "*[mqtt.yaml](https://github.com/fortalbrz/aquarioino/blob/ma
           enabled_by_default: true
           optimistic: false
           qos: 0
-          retain: true
+          retain: false
           device_class: "outlet"
           icon: mdi:pump
+
       - switch:
           #
           # Fish tank - enables water reposition pump: on/off
@@ -234,9 +242,10 @@ And creates a file "*[mqtt.yaml](https://github.com/fortalbrz/aquarioino/blob/ma
           enabled_by_default: true
           optimistic: false
           qos: 0
-          retain: true
+          retain: false
           device_class: "outlet"
           icon: mdi:pump
+
       - button:
           #
           # fisk tank feeding (home)
@@ -252,7 +261,7 @@ And creates a file "*[mqtt.yaml](https://github.com/fortalbrz/aquarioino/blob/ma
           qos: 0
           retain: false
           entity_category: "config"
-          device_class: "restart"
+
       - button:
           #
           # plays music
@@ -268,8 +277,26 @@ And creates a file "*[mqtt.yaml](https://github.com/fortalbrz/aquarioino/blob/ma
           qos: 0
           retain: false
           entity_category: "config"
-          device_class: "restart"
 
+      - binary_sensor:
+          #
+          # Fish tank - water reposition pump was blocked (exceeded its maximum time): on/off
+          #
+          name: "Fish Tank Water Reposition Failure"
+          unique_id: aquarium_home_water_reposition_failure
+          state_topic: "bettaino/state"
+          value_template: "{{ value_json.repo_fail }}"
+          payload_on: "on"
+          payload_off: "off"
+          availability:
+            - topic: "bettaino/available"
+              payload_available: "online"
+              payload_not_available: "offline"
+          qos: 0
+          device_class: "problem"
+          icon: mdi:water-alert
+
+**remark**: older versions of this file used "*retain: true*" on switches: the broker keeps the last command and sends it again at each reconnection. After updating, clear them once (publish an empty message with the "*retain*" flag at **bettaino/cmd**).
 
 
 ## MQTT topics:
@@ -279,14 +306,14 @@ And creates a file "*[mqtt.yaml](https://github.com/fortalbrz/aquarioino/blob/ma
    - **bettaino/cmd**: pushes commands to NodeMCU [*home assistant -> bettaino*]:
      - "*feed*": feeding routine (simulate a use button press on relay #1 - connect to feeder button)
      - "*light on/off*": turns on/off the lights (i.e. relay #2)
-     - "*sump enable/disable*": enables/disables sump pump automation routine
+     - "*sump enable/disable*": enables/disables the sump pump (disabled: always off; enabled: on, unless the water level is low)
      - "*repo enable/disable*": enables/disables water reposition pump automation routine
      - "*alarm on/off*": turns on/off a low water level alarm sound
      - "*beep*": plays a beep sound [for any notification]
      - "*play [sw/dv/tetris/mario/got/gf/nokia/notice]*": plays an tune by name [for any notification] (*none for random*)
      - "*emergency on/off*": emergency alarm [for any notification]
      - "*sensor on/off*": enables/disables the water level sensor to block the sump pump [debug only]
-     - "*relays on/off*": turn on/off all relays [debug only]
+     - "*relays on/off*": turn on/off all relays and suspends the pumps automation until "*sensor on*" [debug only]
      - "*refresh*": update MQTT state [debug only]
 
 
@@ -299,12 +326,14 @@ And creates a file "*[mqtt.yaml](https://github.com/fortalbrz/aquarioino/blob/ma
              "repo": "off",                // relay #4 state (water reposition pump): [on/off]
              "sump_en": "on",              // sump pump automation routine enabled: [on/off]
              "repo_en": "off",             // water reposition pump automation routine enabled: [on/off]
+             "repo_fail": "off",           // water reposition pump was blocked by its maximum time: [on/off]
              "alarm": "on",                // play a alarm sound on low water level: [on/off]
              "sensor": "on",               // water level sensor enabled to block the sump pump: [on/off]
-             "water_low": "off"            // low water level: [on/off]
+             "water_low": "off",           // low water level: [on/off]
              "rssi": -68,                  // wifi signal power [db]
              "ip": "192.168.0.58",         // ip address
              "mac": "E3:3A:21:34:FE:21",   // mac address
+             "st": 0                       // water level sensor internal state: [0 to 3] (debug)
          } 
 
 
@@ -316,18 +345,21 @@ And creates a file "*[mqtt.yaml](https://github.com/fortalbrz/aquarioino/blob/ma
 |----------------------------|---------|-----------------------------------------------------------------------------------------------|
 | WIFI_SSID                  |         | Wi-fi SSID                                                                                    |
 | WIFI_PASSWORD              |         | Wi-fi password                                                                                |
-| MQTT_BROKER_ADDRESS MQTT   |         | MQTT broker server ip address                                                                 |
+| MQTT_BROKER_ADDRESS        |         | MQTT broker server ip address                                                                 |
 | MQTT_BROKER_PORT           | 1883    | MQTT broker port                                                                              |
 | MQTT_USERNAME              |         | MQTT broker username                                                                          |
 | MQTT_PASSWORD              |         | MQTT broker password                                                                          |
-| MQTT_DEVICE_ID             |         | MQTT session identifier (changes for more then one gardeino on the same MQTT broker)          |
-| ENABLE_WATER_REPOSITION    | true    | enables/disables water level sensors (disable it to not use the water level sensors)          |
+| MQTT_DEVICE_ID             |         | MQTT session identifier (changes for more than one device on   the same MQTT broker)          |
+| ENABLE_WATER_REPOSITION    | true    | enables/disables the water reposition pump                                                    |
+| USE_WATER_LEVEL_SENSOR     | true    | enables/disables the water level sensor (protects the sump pump)                              |
+| WATER_REPOSITION_MAX_TIME  | 300000  | maximum run of the water reposition pump, in miliseconds (5 min)                              |
 | DEBUG_MODE                 | false   | true to debug on serial monitor (debug), false otherwise                                      |
 | WIRING_TEST_MODE           | false   | enables/disables a wiring test routine                                                        |
-| PLAY_TUNE                  | true    | enables play music themes                                                                     |
+| PLAY_TUNES                 | true    | enables play music themes                                                                     |
 | KEEP_SILENCE_TIME          | true    | true to not play sounds at dawn, false otherwise                                              |
 | SILENCE_HOUR_START         | 20      | silence time starting hour                                                                    |
 | SILENCE_HOUR_END           | 8       | silence time finishing hour                                                                   |
+| TIME_ZONE_GMT_SHIFT        | -3      | timezone as GMT shift in hours                                                                |
 
 <hr>
 
