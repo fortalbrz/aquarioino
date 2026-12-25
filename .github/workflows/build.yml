@@ -1,0 +1,62 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  simulation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv run tests/host/run.py
+
+  compile:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # "flags" are the macros to change before the compilation
+        include:
+          - { sketch: aquarioino, flags: "" }
+          - { sketch: aquarioino, flags: "DEBUG_MODE=true MAX_NUMBER_OF_TIMERS=200 FEEDING_AS_PUSH_BUTTON=false" }
+          - { sketch: aquarioino, flags: "USE_HOME_ASSISTANT=false ENABLE_FEEDING=false USE_EEPROM=false" }
+          - { sketch: aquarioino, flags: "USE_ETHERNET_ENC28J60=false USE_RTC_CLOCK=false USE_AIR_PRESSURE_SENSOR=false USE_WATER_LEVEL_SENSORS=false" }
+          - { sketch: bettaino/bettaino, flags: "" }
+          - { sketch: bettaino/bettaino, flags: "DEBUG_MODE=true WIRING_TEST_MODE=true PLAY_TUNES=false KEEP_SILENCE_TIME=false" }
+          - { sketch: wellspring/wellspring, flags: "" }
+          - { sketch: wellspring/wellspring, flags: "DEBUG_MODE=true PLAY_TUNES=false USE_PUSH_BUTTONS=false NUMBER_OF_RELAYS=1" }
+    env:
+      ARDUINO_BOARD_MANAGER_ADDITIONAL_URLS: https://arduino.esp8266.com/stable/package_esp8266com_index.json
+      FLAGS: ${{ matrix.flags }}
+      SKETCH: ${{ matrix.sketch }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install Arduino Mega core and libraries
+        if: matrix.sketch == 'aquarioino'
+        run: |
+          arduino-cli core update-index
+          arduino-cli core install arduino:avr
+          arduino-cli lib install OneWire@2.3.8 LiquidCrystal@1.0.7 DallasTemperature@4.1.0 "Adafruit BMP085 Library@1.2.4" \
+            "DHT sensor library@1.4.7" RTClib@2.1.4 home-assistant-integration@2.1.0 EthernetENC@2.0.5 Ethernet@2.0.2
+          echo "BOARD=arduino:avr:mega" >> "$GITHUB_ENV"
+      - name: Install NodeMCU core and libraries
+        if: matrix.sketch != 'aquarioino'
+        run: |
+          arduino-cli core update-index
+          arduino-cli core install esp8266:esp8266@3.1.2
+          arduino-cli lib install PubSubClient@2.8 ArduinoJson@7.4.3
+          echo "BOARD=esp8266:esp8266:nodemcuv2" >> "$GITHUB_ENV"
+      - name: Change configuration flags
+        run: |
+          for flag in $FLAGS; do
+            grep -qE "^#define ${flag%%=*} " "$SKETCH"/*.ino
+            sed -i -E "s/^(#define ${flag%%=*}) +[^ ]+/\1 ${flag#*=}/" "$SKETCH"/*.ino
+          done
+      - run: arduino-cli compile --warnings default -b "$BOARD" "$SKETCH"
