@@ -698,7 +698,7 @@ mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t ha/datetime -m "31 12 20
 
 The main loop never waits: each job (water levels, clock, sensors, display, network) runs on its own period, so all of them seem to run at the same time (cooperative multitasking). The exceptions are short and known: the feeder pulse (~0.3 s) and the network connection (some seconds, never while the "drain" or "water reposition" pumps are running). Please, do not use *delay* on new features.
 
-The sketch can be tested without hardware: [tests/host](https://github.com/fortalbrz/aquarioino/tree/main/tests/host) runs the real code on a computer, with simulated sensors, pumps, water and clock. It only requires [uv](https://docs.astral.sh/uv/):
+The sketches (also *betta.ino* and *wellspring.ino*) can be tested without hardware: [tests/host](https://github.com/fortalbrz/aquarioino/tree/main/tests/host) runs the real code on a computer, with simulated sensors, pumps, water and clock. It only requires [uv](https://docs.astral.sh/uv/):
 
 ```
 uv run tests/host/run.py

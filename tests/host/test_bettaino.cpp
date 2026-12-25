@@ -1,0 +1,185 @@
+// Runs the real sketch (bettaino.ino) with simulated hardware: see "run.py"
+#include "mocks_esp8266.h"
+#include "bettaino.ino"
+#include "check.h"
+
+#define STATUS MQTT_STATUS_TOPIC
+#define SUMP RELAY_SUMP_PUMP_PIN
+#define REPO RELAY_WATER_REPOSITION_PUMP_PIN
+#define LIMIT (WATER_REPOSITION_MAX_TIME / 1000.0)
+
+static void waterLow(bool low) { mockAnalog = low ? 3 : 1000; }
+
+static void reboot() {
+  // resets RAM contents (just what matters), but not the EEPROM
+  _lightOn = _sumpOn = _repoOn = _repoBlocked = _lowWaterLevel = _relaysDebug = _feeding = false;
+  _sensorEnabled = _sumpEnabled = _repoEnabled = _alarmEnabled = true;
+  _state = 0;
+  for (int& pin : mockPins)
+    pin = HIGH;
+  setup();
+  run(20);
+}
+
+static void begin(const char* name) {
+  // factory reset
+  currentTest = name;
+  printf("- %s\n", name);
+  memset(mockEeprom, 0xFF, sizeof(mockEeprom));
+  mockHasWifi = mockHasBroker = true;
+  mockLocalTime = 0;
+  mockCommands.clear();
+  mockPublished.clear();
+  waterLow(false);
+  reboot();
+}
+
+static void testNormalOperation() {
+  begin("normal operation");
+  CHECK(on(SUMP) && !on(REPO) && !on(RELAY_LIGHT_PIN) && !on(RELAY_FEEDER_PIN));
+  CHECK(published(MQTT_AVAILABILITY_TOPIC, "online"));
+  CHECK(published(STATUS, "\"water_low\":\"off\"") && published(STATUS, "\"st\":0"));
+  command("light on");
+  CHECK(on(RELAY_LIGHT_PIN) && published(STATUS, "\"light\":\"on\""));
+  press(PUSH_BUTTON_LIGHT_PIN);
+  CHECK(!on(RELAY_LIGHT_PIN));
+}
+
+static void testEvaporation() {
+  begin("evaporation: refills, with the sump pump protected");
+  waterLow(true);
+  run(0.6);
+  waterLow(false);
+  run(5);
+  CHECK(on(SUMP) && !on(REPO));                    // false alarm
+  waterLow(true);
+  run(3);
+  CHECK(!on(SUMP) && on(REPO) && published(STATUS, "\"water_low\":\"on\""));
+  run(60);
+  waterLow(false);
+  run(10);
+  CHECK(on(REPO));                                 // refill margin
+  run(12);
+  CHECK(on(SUMP) && !on(REPO) && published(STATUS, "\"water_low\":\"off\""));
+}
+
+static void testRefillLimit() {
+  begin("sensor is broken or container is empty: refill stops");
+  waterLow(true);
+  run(LIMIT - 5);
+  CHECK(on(REPO));
+  run(10);
+  CHECK(!on(REPO) && !on(SUMP) && published(STATUS, "\"repo_fail\":\"on\""));
+  run(3 * LIMIT);
+  CHECK(!on(REPO));                                // keeps blocked
+  command("repo enable");
+  CHECK(on(REPO));                                 // released by the user
+  run(LIMIT + 5);
+  CHECK(!on(REPO));
+  waterLow(false);
+  run(25);
+  CHECK(on(SUMP) && published(STATUS, "\"repo_fail\":\"off\""));
+}
+
+static void testRefillLimitWithoutNetwork() {
+  begin("network fails during the refill: pumps control goes on");
+  waterLow(true);
+  run(5);
+  mockHasBroker = false;
+  mockConnections = 0;
+  run(LIMIT - 10);
+  CHECK(on(REPO) && mockConnections == 0);         // connection attempts would block the control
+  run(15);
+  CHECK(!on(REPO) && mockConnections > 0);
+  mockHasWifi = false;
+  waterLow(false);
+  run(30);
+  CHECK(on(SUMP));
+}
+
+static void testPumpsSettings() {
+  begin("pumps settings survive a power loss");
+  const int commits = mockFlash.commits;
+  command("sump disable");
+  command("repo disable");
+  command("repo disable");
+  CHECK(mockFlash.commits == commits + 2);         // spares the flash memory
+  CHECK(!on(SUMP));
+  reboot();
+  CHECK(!on(SUMP) && published(STATUS, "\"sump_en\":\"off\""));
+  waterLow(true);
+  run(5);
+  CHECK(!on(REPO) && !on(SUMP));
+  command("repo enable");
+  CHECK(on(REPO));
+}
+
+static void testLongestMessage() {
+  begin("the longest states message fits on the MQTT buffer");
+  for (const char* text : {"sump disable", "repo disable", "alarm off", "sensor off"})
+    command(text);
+  CHECK(published(STATUS, "\"alarm\":\"off\"") && published(STATUS, "\"sensor\":\"off\""));
+}
+
+static void testDebugCommands() {
+  begin("debug commands");
+  command("relays on");
+  CHECK(on(SUMP) && on(REPO) && on(RELAY_LIGHT_PIN) && on(RELAY_FEEDER_PIN));
+  run(LIMIT + 5);
+  CHECK(!on(REPO));                                // the limit is always on
+  command("relays off");
+  run(5);
+  CHECK(!on(SUMP) && !on(REPO) && !on(RELAY_LIGHT_PIN) && !on(RELAY_FEEDER_PIN));
+  command("sensor on");
+  CHECK(on(SUMP));
+}
+
+static void testFeeder() {
+  begin("feeder");
+  mockCommands.push_back("feed");
+  run(0.1);
+  CHECK(on(RELAY_FEEDER_PIN));
+  run(0.4);
+  CHECK(!on(RELAY_FEEDER_PIN));
+}
+
+static void testSilence() {
+  begin("silence time");
+  const time_t midnight = 1777593600;              // 2026-05-01
+  mockLocalTime = midnight + 22 * 3600 - (time_t)(mockMillis / 1000);
+  run(60);
+  mockBuzzer = 0;
+  command("play mario");
+  CHECK(mockBuzzer == 0 && _tune < 0);
+  mockLocalTime += 12 * 3600;
+  command("play mario");
+  CHECK(mockBuzzer > 0);
+}
+
+static void testClockOverflow() {
+  // host "unsigned long" may have 64 bits
+  if (sizeof(unsigned long) != 4)
+    return;
+  begin("millis() overflow (each 49 days)");
+  mockMillis = (unsigned long)-60000;
+  run(1);
+  waterLow(true);
+  run(LIMIT - 5);
+  CHECK(on(REPO));
+  run(10);
+  CHECK(!on(REPO));
+}
+
+int main() {
+  testNormalOperation();
+  testEvaporation();
+  testRefillLimit();
+  testRefillLimitWithoutNetwork();
+  testPumpsSettings();
+  testLongestMessage();
+  testDebugCommands();
+  testFeeder();
+  testSilence();
+  testClockOverflow();
+  return report();
+}
