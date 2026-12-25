@@ -1,6 +1,6 @@
 # Wi-fi module (ESP32) for aquarioino: design
 
-Status: waiting for the author's approval. Nothing was built yet.
+Status: approved by the author on 2026-12-25.
 
 ## Intent
 
