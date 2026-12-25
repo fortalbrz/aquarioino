@@ -313,6 +313,7 @@ bool _alarmEnabled = true;     // alarm is enabled
 bool _relaysDebug = false;     // relays are being tested: pumps automation is suspended
 bool _statesChanged = true;    // there are changes to publish
 bool _feeding = false;         // feeder button is "pressed"
+bool _emergency = false;       // emergency alarm is on
 byte _state = 0x00;            // current water level sensor state
 volatile bool _lightButtonPressed = false;
 volatile bool _feedButtonPressed = false;
@@ -566,6 +567,7 @@ void updateFeeder();
 void updateWaterLevel();
 void updatePumps();
 void setState(byte state);
+void blockRepositionPump(bool blocked);
 void setRelay(byte relayPin, bool state);
 void onMessage(char* topic, byte* payload, unsigned int length);
 void handleNetwork();
@@ -636,7 +638,7 @@ void setup() {
     espClient.setTimeout(MQTT_CONNECT_TIMEOUT);
     MQTT.setServer(MQTT_BROKER_ADDRESS, MQTT_BROKER_PORT);
     MQTT.setSocketTimeout(MQTT_CONNECT_TIMEOUT / 1000);
-    // the states message does not fit on default size (256 bytes)
+    // the states message is close to the default size (256 bytes)
     MQTT.setBufferSize(512);
     MQTT.setCallback(onMessage);
   #endif
@@ -743,8 +745,11 @@ void updatePumps() {
     _statesChanged = true;
     if (!lowWaterLevel)
       // refilled: releases the pump
-      _repoBlocked = false;
+      blockRepositionPump(false);
   }
+  else if (_state == 0x00 && millis() - _stateTime > WATER_SENSOR_HIGH_LEVEL_TIME)
+    // refilled while it was turned off
+    blockRepositionPump(false);
 
   if (!_relaysDebug) {
     setRelay(RELAY_SUMP_PUMP_PIN, _sumpEnabled && !lowWaterLevel);
@@ -753,13 +758,24 @@ void updatePumps() {
 
   // [IMPORTANT] never runs the water reposition pump forever: the sensor may fail, or the container may be empty
   if (_repoOn && millis() - _repoTime > WATER_REPOSITION_MAX_TIME) {
-    _repoBlocked = true;
+    blockRepositionPump(true);
     setRelay(RELAY_WATER_REPOSITION_PUMP_PIN, false);
   }
 
   if (_repoBlocked || (_state == 0x02 && !_repoOn))
     // nobody is refilling the tank!
     alarm();
+}
+
+void blockRepositionPump(bool blocked) {
+  //
+  // the block is saved: a power loss does not release the pump (the sensor may still be broken)
+  //
+  if (_repoBlocked == blocked)
+    return;
+  _repoBlocked = blocked;
+  _statesChanged = true;
+  saveConfig();
 }
 
 void setRelay(byte relayPin, bool state) {
@@ -825,6 +841,9 @@ void handleButtons() {
       setRelay(RELAY_LIGHT_PIN, !_lightOn);
     lastLightTime = millis();
   }
+  else if (digitalRead(PUSH_BUTTON_LIGHT_PIN) == LOW)
+    // still pressed: the contact also bounces when it is released
+    lastLightTime = millis();
 
   if (_feedButtonPressed) {
     _feedButtonPressed = false;
@@ -832,6 +851,9 @@ void handleButtons() {
       feed();
     lastFeedTime = millis();
   }
+  else if (digitalRead(PUSH_BUTTON_FEEDING_PIN) == LOW)
+    // still pressed: the contact also bounces when it is released
+    lastFeedTime = millis();
 }
 
 void feed() {
@@ -917,7 +939,9 @@ void onMessage(char* topic, byte* payload, unsigned int length) {
 
   } else if (strcmp(msg, MQTT_COMMAND_DEBUG_SENSOR_ON) == 0) {
     // enables water level sensor (and goes back from debug mode)
-    _sensorEnabled = true;
+    _sensorEnabled = USE_WATER_LEVEL_SENSOR;
+    if (_relaysDebug && !_feeding)
+      setRelay(RELAY_FEEDER_PIN, false);
     _relaysDebug = false;
 
   } else if (strcmp(msg, MQTT_COMMAND_DEBUG_SENSOR_OFF) == 0) {
@@ -934,10 +958,12 @@ void onMessage(char* topic, byte* payload, unsigned int length) {
     // play loud sound (non stop)
     stopTune();
     _beepSteps = 0;
+    _emergency = true;
     digitalWrite(BUZZER_PIN, HIGH);
 
   } else if (strcmp(msg, MQTT_COMMAND_DEBUG_EMERGENCY_ALARM_OFF) == 0) {
     // turn buzzer off
+    _emergency = false;
     stopTune();
     _beepSteps = 0;
 
@@ -1023,7 +1049,7 @@ void beep(uint8_t n, unsigned long time) {
   //     n       number of beeps
   //     time    beep duration (in miliseconds)
   //
-  if (isSilent())
+  if (_emergency || isSilent())
     return;
 
   stopTune();
@@ -1037,7 +1063,7 @@ void playTune(unsigned int song) {
   //
   // plays a tune by its index: see "melodies"
   //
-  if (isSilent())
+  if (_emergency || isSilent())
     return;
 
   #if (PLAY_TUNES == true)
@@ -1222,6 +1248,7 @@ void loadConfig() {
     _sumpEnabled = (bitRead(states, 0) == 1);
     _repoEnabled = (bitRead(states, 1) == 1);
     _alarmEnabled = (bitRead(states, 2) == 1);
+    _repoBlocked = (bitRead(states, 3) == 1);
   } else
     // previous data not found: saves default values
     saveConfig();
@@ -1245,6 +1272,7 @@ void saveConfig() {
   bitWrite(states, 0, _sumpEnabled);
   bitWrite(states, 1, _repoEnabled);
   bitWrite(states, 2, _alarmEnabled);
+  bitWrite(states, 3, _repoBlocked);
 
   // remark: "commit" does nothing if there are no changes
   EEPROM.write(0, EEPROM_CRC);

@@ -55,6 +55,14 @@ static void testButtons() {
   CHECK(published(STATUS, "\"light\":\"on\""));
 }
 
+static void testLongPress() {
+  begin("a long press acts just once");
+  longPress(PUSH_BUTTON_WATER_PUMP_PIN);
+  CHECK(!on(RELAY_WATER_PUMP_PIN));
+  longPress(PUSH_BUTTON_WATER_PUMP_PIN);
+  CHECK(on(RELAY_WATER_PUMP_PIN));
+}
+
 static void testReconnection() {
   begin("broker is off: retries, but not all the time");
   mockHasBroker = false;
@@ -82,6 +90,7 @@ int main() {
   testCommands();
   testInvalidCommands();
   testButtons();
+  testLongPress();
   testReconnection();
   testTunes();
   return report();

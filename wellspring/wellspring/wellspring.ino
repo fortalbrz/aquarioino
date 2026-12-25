@@ -635,6 +635,9 @@ void handleButtons() {
       setRelay(RELAY_BUDDHA_LIGHT_PIN, !_lightOn);
     lastLightTime = millis();
   }
+  else if (digitalRead(PUSH_BUTTON_BUDDHA_LIGHT_PIN) == LOW)
+    // still pressed: the contact also bounces when it is released
+    lastLightTime = millis();
 
   if (_pumpButtonPressed) {
     _pumpButtonPressed = false;
@@ -642,6 +645,9 @@ void handleButtons() {
       setRelay(RELAY_WATER_PUMP_PIN, !_pumpOn);
     lastPumpTime = millis();
   }
+  else if (digitalRead(PUSH_BUTTON_WATER_PUMP_PIN) == LOW)
+    // still pressed: the contact also bounces when it is released
+    lastPumpTime = millis();
 }
 
 //--------------------------------------------------------------------------------------------------

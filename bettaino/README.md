@@ -32,7 +32,9 @@
 
 This routine uses a water level sensor to refill the fisk tank with clean water (from an external container) when the water level is low. The sump pump is turned off meanwhile.
 
-**[IMPORTANT]** the "water reposition" pump never runs longer than **WATER_REPOSITION_MAX_TIME** (default: 5 minutes): if the sensor fails, or the container is empty, the pump is blocked (and the alarm sounds) until the water level is ok or the command "*repo enable*" is received. Measure how long your pump needs and set the limit just above it!
+**[IMPORTANT]** the "water reposition" pump never runs longer than **WATER_REPOSITION_MAX_TIME** (default: 5 minutes): if the sensor fails, or the container is empty, the pump is blocked (and the alarm sounds) until the water level is ok or the command "*repo enable*" is received. Measure how long your pump needs and set the limit just above it! A power loss does not release the pump.
+
+**[IMPORTANT]** the time limit is counted for each run, not for the whole day. A sensor that keeps changing between "low" and "ok" (or a real leak) starts a new run each time, and the pump is never blocked. The size of the water container is what really limits the damage: keep it small.
 
 Buttons, pumps and alarm keep working without Wi-fi or MQTT broker.
 

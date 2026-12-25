@@ -34,6 +34,16 @@ static void press(int pin) {
   run(0.5);
 }
 
+static void longPress(int pin) {
+  // the contact also bounces when the button is released
+  mockPins[pin] = LOW;
+  mockInterrupts[pin]();
+  run(2);
+  mockInterrupts[pin]();
+  mockPins[pin] = HIGH;
+  run(0.5);
+}
+
 static bool published(const char* topic, const char* text) {
   // checks the last message of the topic
   for (auto message = mockPublished.rbegin(); message != mockPublished.rend(); ++message)

@@ -132,6 +132,49 @@ static void testDebugCommands() {
   CHECK(!on(SUMP) && !on(REPO) && !on(RELAY_LIGHT_PIN) && !on(RELAY_FEEDER_PIN));
   command("sensor on");
   CHECK(on(SUMP));
+  command("relays on");
+  command("sensor on");
+  CHECK(!on(RELAY_FEEDER_PIN));
+}
+
+static void testBlockSurvivesPowerLoss() {
+  begin("a blocked pump keeps blocked after a power loss");
+  waterLow(true);
+  run(LIMIT + 10);
+  reboot();
+  run(10);
+  CHECK(!on(REPO) && published(STATUS, "\"repo_fail\":\"on\""));
+  reboot();
+  waterLow(false);
+  run(30);
+  CHECK(on(SUMP) && published(STATUS, "\"repo_fail\":\"off\""));
+  waterLow(true);
+  run(5);
+  CHECK(on(REPO));                                 // released by the refill
+  reboot();
+  CHECK(on(REPO));
+}
+
+static void testLongPress() {
+  begin("a long press acts just once");
+  longPress(PUSH_BUTTON_LIGHT_PIN);
+  CHECK(on(RELAY_LIGHT_PIN));
+  longPress(PUSH_BUTTON_LIGHT_PIN);
+  CHECK(!on(RELAY_LIGHT_PIN));
+}
+
+static void testEmergency() {
+  begin("emergency alarm does not stop until \"emergency off\"");
+  command("emergency on");
+  command("beep");
+  command("play mario");
+  run(5);
+  CHECK(mockPins[BUZZER_PIN] == HIGH);
+  command("emergency off");
+  CHECK(mockPins[BUZZER_PIN] == LOW);
+  mockBuzzer = 0;
+  command("play mario");
+  CHECK(mockBuzzer > 0);
 }
 
 static void testFeeder() {
@@ -178,6 +221,9 @@ int main() {
   testPumpsSettings();
   testLongestMessage();
   testDebugCommands();
+  testBlockSurvivesPowerLoss();
+  testLongPress();
+  testEmergency();
   testFeeder();
   testSilence();
   testClockOverflow();
