@@ -36,7 +36,6 @@ jobs:
           - { sketch: wellspring/wellspring, flags: "" }
           - { sketch: wellspring/wellspring, flags: "DEBUG_MODE=true PLAY_TUNES=false USE_PUSH_BUTTONS=false NUMBER_OF_RELAYS=1" }
     env:
-      ARDUINO_BOARD_MANAGER_ADDITIONAL_URLS: https://arduino.esp8266.com/stable/package_esp8266com_index.json,https://espressif.github.io/arduino-esp32/package_esp32_index.json
       FLAGS: ${{ matrix.flags }}
       SKETCH: ${{ matrix.sketch }}
     steps:
@@ -52,6 +51,8 @@ jobs:
           echo "BOARD=arduino:avr:mega" >> "$GITHUB_ENV"
       - name: Install ESP32 core and libraries
         if: matrix.sketch == 'aquarioino_wifi'
+        env:
+          ARDUINO_BOARD_MANAGER_ADDITIONAL_URLS: https://github.com/espressif/arduino-esp32/releases/download/4.0.0/package_esp32_index.json
         run: |
           arduino-cli core update-index
           arduino-cli core install esp32:esp32@4.0.0
@@ -59,6 +60,8 @@ jobs:
           echo "BOARD=esp32:esp32:esp32" >> "$GITHUB_ENV"
       - name: Install NodeMCU core and libraries
         if: startsWith(matrix.sketch, 'bettaino') || startsWith(matrix.sketch, 'wellspring')
+        env:
+          ARDUINO_BOARD_MANAGER_ADDITIONAL_URLS: https://arduino.esp8266.com/stable/package_esp8266com_index.json
         run: |
           arduino-cli core update-index
           arduino-cli core install esp8266:esp8266@3.1.2
