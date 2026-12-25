@@ -12,7 +12,7 @@ static const char* currentTest = "";
     } \
   } while (0)
 
-static bool on(int pin) { return mockPins[pin] == LOW; }
+[[maybe_unused]] static bool on(int pin) { return mockPins[pin] == LOW; }
 
 static void run(double seconds) {
   const unsigned long start = mockMillis;

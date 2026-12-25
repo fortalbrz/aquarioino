@@ -14,10 +14,14 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 AQUARIOINO = "aquarioino/aquarioino.ino"
+WIFI_MODULE = "aquarioino_wifi/aquarioino_wifi.ino"
 # test, mocks, sketches and flags to change
 SIMULATIONS = [
     ("test_aquarioino", "mocks.h", [AQUARIOINO], {}),
+    # both sketches connected by the serial link
+    ("test_aquarioino", "mocks_esp32.h", [AQUARIOINO, WIFI_MODULE], {"USE_WIFI_MODULE": "true"}),
     ("test_aquarioino_link", "mocks.h", [AQUARIOINO], {"USE_WIFI_MODULE": "true"}),
+    ("test_aquarioino_wifi", "mocks_esp32.h", [WIFI_MODULE], {}),
     ("test_bettaino", "mocks_esp8266.h", ["bettaino/bettaino/bettaino.ino"], {}),
     ("test_wellspring", "mocks_esp8266.h", ["wellspring/wellspring/wellspring.ino"], {}),
 ]
@@ -29,7 +33,7 @@ STANDARD_HEADERS = {"time.h"}
 
 def simulate(test: str, mocks: str, sketches: list[str], flags: dict[str, str]) -> bool:
     """Builds and runs a simulation, returns True if there are no failures."""
-    print(f"\n{test}", flush=True)
+    print(f"\n{test} {flags or ''}", flush=True)
     with tempfile.TemporaryDirectory() as folder:
         build = Path(folder)
         changed = 0
@@ -45,7 +49,7 @@ def simulate(test: str, mocks: str, sketches: list[str], flags: dict[str, str]) 
         assert changed == len(flags), f"flags not found: {flags}"
 
         program = build / "simulation.exe"
-        compiler = [sys.executable, "-m", "ziglang", "c++", "-std=c++17", "-O1", "-Wall", "-Wno-date-time", "-fsanitize=undefined"]
+        compiler = [sys.executable, "-m", "ziglang", "c++", "-std=c++17", "-O1", "-Wall", "-Wno-date-time", "-Werror=macro-redefined", "-fsanitize=undefined"]
         subprocess.run(
             [*compiler, f"-I{build}", f"-I{HERE}", str(HERE / f"{test}.cpp"), "-o", str(program)],
             check=True,

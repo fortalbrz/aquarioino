@@ -1,6 +1,18 @@
 // Runs the real sketch (aquarioino.ino) with simulated hardware: see "run.py"
 #include "mocks.h"
 #include "aquarioino.ino"
+#if (USE_WIFI_MODULE == true)
+  // home assistant is connected to the real sketch of the wi-fi module, and it is connected to the Mega
+  #include "mocks_esp32.h"
+  namespace wifi {
+    #include "aquarioino_wifi.ino"
+  }
+  using wifi::mqtt;
+  using wifi::sensorState, wifi::sensorAlarm;
+  using wifi::chkLightSwitch, wifi::chkHeaterSwitch, wifi::chkSumpSwitch, wifi::chkDrainSwitch;
+  using wifi::btnRestart, wifi::btnStartPWC, wifi::btnSave;
+  using wifi::lblTemperatureMax, wifi::lblTemperatureMin, wifi::lblPhMax, wifi::lblPhMin, wifi::lblFeederTurns;
+#endif
 
 static int failures = 0;
 static const char* currentTest = "";
@@ -50,6 +62,9 @@ static void run(double seconds) {
   while (mockMillis < end) {
     const unsigned long start = mockMillis;
     loop();
+    #if (USE_WIFI_MODULE == true)
+      wifi::loop();
+    #endif
     mockMillis += 20;
     water.step((mockMillis - start) / 1000.0);
   }
@@ -79,9 +94,11 @@ static void reboot() {
   _clockValid = false;
   _lastFeedMinute = 0;
   _feederPendingTurns = 0;
-  _command[0] = '\0';
-  _networkReady = false;
-  _networkTask.started = false;
+  #if (USE_WIFI_MODULE == false)
+    _command[0] = '\0';
+    _networkReady = false;
+    _networkTask.started = false;
+  #endif
   setup();
 }
 
@@ -457,6 +474,7 @@ static void testFrozenLoop() {
   CHECK(on(RELAY_HEATER_PIN));
 }
 
+#if (USE_WIFI_MODULE == false)
 static void testDhcpFailure() {
   begin("DHCP server is off: does not block the main loop all the time");
   mockMaintain = 3;
@@ -471,6 +489,45 @@ static void testDhcpFailure() {
   run(10);
   CHECK(on(RELAY_WATER_REPOSITION_PUMP_PIN) && mockMaintainCalls == 0);
 }
+
+#else
+static void testWifiModuleFailure() {
+  begin("scene: all commands are executed");
+  chkLightSwitch.command(false, &chkLightSwitch);
+  chkHeaterSwitch.command(false, &chkHeaterSwitch);
+  chkSumpSwitch.command(false, &chkSumpSwitch);
+  wifi::chkFilterSwitch.command(false, &wifi::chkFilterSwitch);
+  wifi::chkCoolerSwitch.command(true, &wifi::chkCoolerSwitch);
+  run(1);
+  CHECK(!on(RELAY_LIGHTS_PIN) && !on(RELAY_HEATER_PIN) && !on(RELAY_SUMP_PUMP_PIN) && !on(RELAY_FILTER_UV_PIN) && on(RELAY_COOLER_FAN_PIN));
+  run(1);
+  CHECK(!chkLightSwitch.state && !chkSumpSwitch.state && wifi::chkCoolerSwitch.state);
+
+  begin("the Mega restarts");
+  chkLightSwitch.command(false, &chkLightSwitch);
+  run(2);
+  CHECK(!chkLightSwitch.state);
+  reboot();
+  run(12);
+  CHECK(on(RELAY_LIGHTS_PIN) && chkLightSwitch.state && mockAvailable);
+
+  begin("aquarium works without the module, that executes nothing later");
+  water.enabled = true;
+  const auto wire = Serial1.wire;
+  const auto wireBack = Serial2.wire;
+  Serial1.wire = Serial2.wire = nullptr;           // unplugged
+  chkDrainSwitch.command(true, &chkDrainSwitch);
+  run(120);
+  CHECK(!mockAvailable && on(RELAY_SUMP_PUMP_PIN) && !on(RELAY_DRAIN_PUMP_PIN));
+  water.sump = 5;
+  run(5);
+  CHECK(!on(RELAY_SUMP_PUMP_PIN) && on(RELAY_WATER_REPOSITION_PUMP_PIN));
+  Serial1.wire = wire;
+  Serial2.wire = wireBack;
+  run(15);
+  CHECK(mockAvailable && !on(RELAY_DRAIN_PUMP_PIN) && sensorAlarm.state == "low water level");
+}
+#endif
 
 static void testClockFailure() {
   begin("timers are suspended while the clock does not answer");
@@ -495,6 +552,7 @@ static void testInvalidBounds() {
     lblTemperatureMin.command(HANumeric(value), &lblTemperatureMin);
     lblPhMax.command(HANumeric(value), &lblPhMax);
     lblPhMin.command(HANumeric(value), &lblPhMin);
+    run(0.5);
   }
   CHECK(fabs(_temperatureMax - DEFAULT_ALARM_BOUND_TEMP_MAX) < 0.01 && fabs(_temperatureMin - DEFAULT_ALARM_BOUND_TEMP_MIN) < 0.01);
   CHECK(fabs(_phMax - DEFAULT_ALARM_BOUND_PH_MAX) < 0.01 && fabs(_phMin - DEFAULT_ALARM_BOUND_PH_MIN) < 0.01);
@@ -512,6 +570,7 @@ static void testPersistence() {
   lblTemperatureMax.command(HANumeric(30.5), &lblTemperatureMax);
   lblFeederTurns.command(HANumeric(3), &lblFeederTurns);
   btnSave.command(&btnSave);
+  run(0.5);
   _temperatureMax = 0;
   _feederTurns = 1;
   cleanTimers();
@@ -596,6 +655,7 @@ static void testMissingHardware() {
   CHECK(!isnan(_airHumidity.average));
   mockAirTemperature = 25;
 
+  #if (USE_WIFI_MODULE == false)
   begin("does not connect while a pump is running");
   mockHasBroker = false;
   mockConnections = 0;
@@ -608,6 +668,7 @@ static void testMissingHardware() {
   mockConnections = 0;
   run(60);
   CHECK(on(RELAY_WATER_REPOSITION_PUMP_PIN) && mockConnections == 0);
+  #endif
 }
 
 static void testWeather() {
@@ -643,6 +704,11 @@ static void testClockOverflow() {
 }
 
 int main() {
+  #if (USE_WIFI_MODULE == true)
+    Serial1.wire = [](uint8_t c) { Serial2.receive(std::string(1, (char)c)); };
+    Serial2.wire = [](uint8_t c) { Serial1.receive(std::string(1, (char)c)); };
+    wifi::setup();
+  #endif
   testNormalOperation();
   testLevelPumpNeverBlinks();
   testTimers();
@@ -657,7 +723,11 @@ int main() {
   testBlockSurvivesPowerLoss();
   testDailyLimit();
   testFrozenLoop();
-  testDhcpFailure();
+  #if (USE_WIFI_MODULE == false)
+    testDhcpFailure();
+  #else
+    testWifiModuleFailure();
+  #endif
   testClockFailure();
   testInvalidBounds();
   testPersistence();
