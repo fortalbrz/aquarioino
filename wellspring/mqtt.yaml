@@ -21,7 +21,7 @@
   enabled_by_default: true
   optimistic: false
   qos: 0
-  retain: true
+  retain: false
   device_class: "outlet"
   icon: mdi:fountain
 
@@ -46,7 +46,7 @@
   enabled_by_default: true
   optimistic: false
   qos: 0
-  retain: true
+  retain: false
   device_class: "outlet"
   icon: mdi:led-strip
 
@@ -71,6 +71,6 @@
   enabled_by_default: true
   optimistic: false
   qos: 0
-  retain: true
+  retain: false
   device_class: "outlet"
   icon: mdi:power-plug
