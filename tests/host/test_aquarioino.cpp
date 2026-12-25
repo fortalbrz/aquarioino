@@ -1,0 +1,474 @@
+// Runs the real sketch (aquarioino.ino) with simulated hardware: see "run.py"
+#include "mocks.h"
+#include "aquarioino.ino"
+
+static int failures = 0;
+static const char* currentTest = "";
+#define CHECK(condition) \
+  do { \
+    if (!(condition)) { \
+      failures++; \
+      printf("  FAIL %s (line %d): %s\n", currentTest, __LINE__, #condition); \
+    } \
+  } while (0)
+
+//
+// water simulation (liters): the aquarium overflows into the sump
+//
+struct Water {
+  bool enabled = false;
+  bool drainSensorBroken = false;                  // never reports low level
+  bool sumpSensorBroken = false;                   // always reports low level
+  bool emptyContainer = false;                     // nothing to refill
+  double tank = 100, sump = 20, refilled = 0, spilled = 0;
+  void step(double seconds) {
+    if (!enabled)
+      return;
+    if (mockPins[RELAY_DRAIN_PUMP_PIN] == LOW)
+      tank -= 0.1 * seconds;
+    if (mockPins[RELAY_SUMP_PUMP_PIN] == LOW && sump > 0) {
+      sump -= 0.2 * seconds;
+      tank += 0.2 * seconds;
+    }
+    if (mockPins[RELAY_WATER_REPOSITION_PUMP_PIN] == LOW && !emptyContainer) {
+      tank += 0.1 * seconds;
+      refilled += 0.1 * seconds;
+    }
+    if (tank > 100) {
+      sump += tank - 100;
+      tank = 100;
+    }
+    mockPins[DRAIN_WATER_LOW_LEVEL_SENSOR_PIN] = (drainSensorBroken || tank > 70) ? HIGH : LOW;
+    mockPins[SUMP_WATER_LOW_LEVEL_SENSOR_PIN] = (!sumpSensorBroken && sump > 10) ? HIGH : LOW;
+  }
+} water;
+
+static bool on(int pin) { return mockPins[pin] == LOW; }
+
+static void run(double seconds) {
+  const unsigned long end = mockMillis + (unsigned long)(seconds * 1000);
+  while (mockMillis < end) {
+    const unsigned long start = mockMillis;
+    loop();
+    mockMillis += 20;
+    water.step((mockMillis - start) / 1000.0);
+  }
+}
+
+static void setTime(int hour, int minute, int second = 0) {
+  mockClockBase = DateTime(2026, 5, 10, hour, minute, second).unixtime() - mockMillis / 1000;
+}
+
+static void reboot() {
+  // resets RAM contents (just what matters), but not the EEPROM
+  clearOverrides();
+  for (byte i = 0; i < RELAY_SIZE; i++)
+    _relayOn[i] = false;
+  _drainLevel = {DRAIN_WATER_LOW_LEVEL_SENSOR_PIN, false, false, 0};
+  _sumpLevel = {SUMP_WATER_LOW_LEVEL_SENSOR_PIN, false, false, 0};
+  _waterTemperature = measure();
+  _waterPh = measure();
+  _airPressure = measure();
+  _pressureHistoryCount = 0;
+  _pressureHistoryNext = 0;
+  _pressureTask.started = false;
+  _tooHot = false;
+  _clockValid = false;
+  _lastFeedMinute = 0;
+  _feederPendingTurns = 0;
+  _command[0] = '\0';
+  _networkReady = false;
+  _networkTask.started = false;
+  setup();
+}
+
+static void begin(const char* name) {
+  // factory reset
+  currentTest = name;
+  printf("- %s\n", name);
+  water = Water();
+  for (int& pin : mockPins)
+    pin = HIGH;
+  memset(mockEeprom, 0xFF, sizeof(mockEeprom));
+  mockHasClock = mockHasEthernet = mockHasBroker = true;
+  mockWaterTemperature = 27;
+  mockAnalog = 468;                                // pH 8.2
+  mockPressure = 101300;
+  mockHumidity = 60;
+  mockPublished.clear();
+  setTime(10, 0);
+  reboot();
+  run(10);
+  mockFeederPulses = 0;
+}
+
+static void send(const char* topic, const char* text) {
+  // MQTT payload is not a null-terminated string
+  std::vector<uint8_t> payload(text, text + strlen(text));
+  payload.push_back('9');
+  mqtt.message(topic, payload.data(), (uint16_t)strlen(text));
+  run(0.5);
+}
+static void command(const char* text) { send(MQTT_COMMAND_TOPIC, text); }
+
+static void press(int pin) {
+  mockPins[pin] = LOW;
+  run(0.2);
+  mockPins[pin] = HIGH;
+  run(0.2);
+}
+
+//--------------------------------------------------------------------------------------------------
+
+static void testNormalOperation() {
+  begin("normal operation");
+  CHECK(on(RELAY_LIGHTS_PIN));
+  CHECK(on(RELAY_SUMP_PUMP_PIN));
+  CHECK(on(RELAY_HEATER_PIN));
+  CHECK(on(RELAY_FILTER_UV_PIN));
+  CHECK(!on(RELAY_COOLER_FAN_PIN));
+  CHECK(!on(RELAY_DRAIN_PUMP_PIN));
+  CHECK(!on(RELAY_WATER_REPOSITION_PUMP_PIN));
+  CHECK(sensorState.state == "running");
+  CHECK(sensorAlarm.state == "ok");
+  CHECK(fabs(_waterPh.value - 8.2) < 0.05);
+}
+
+static void testLevelPumpNeverBlinks() {
+  begin("water reposition pump does not blink (pin 13 is also the builtin led)");
+  for (int i = 0; i < 500; i++) {
+    run(0.02);
+    CHECK(!on(RELAY_WATER_REPOSITION_PUMP_PIN));
+  }
+}
+
+static void testTimers() {
+  begin("timers");
+  setTime(22, 59, 58);
+  run(1);
+  CHECK(on(RELAY_LIGHTS_PIN));
+  run(3);
+  CHECK(!on(RELAY_LIGHTS_PIN));
+  // overnight window
+  command("update timer: 0 20 30 5 15");
+  setTime(23, 50);
+  run(2);
+  CHECK(on(RELAY_LIGHTS_PIN));
+  setTime(5, 14);
+  run(2);
+  CHECK(on(RELAY_LIGHTS_PIN));
+  setTime(5, 15);
+  run(2);
+  CHECK(!on(RELAY_LIGHTS_PIN));
+  // two timers for the same relay
+  command("add timer: 10 0 11 30 light");
+  setTime(11, 0);
+  run(2);
+  CHECK(on(RELAY_LIGHTS_PIN));
+  setTime(11, 31);
+  run(2);
+  CHECK(!on(RELAY_LIGHTS_PIN));
+  CHECK(isTimeInWindow(0, 1200, 300) && !isTimeInWindow(300, 1200, 300) && !isTimeInWindow(700, 1200, 300));
+}
+
+static void testFeeding() {
+  begin("feeds just once for each timer");
+  setTime(11, 59, 50);
+  run(180);
+  CHECK(mockFeederPulses == 1);
+  setTime(17, 59, 50);
+  run(80);
+  CHECK(mockFeederPulses == 2);
+  command("disable feeder");
+  setTime(6, 59, 50);
+  run(80);
+  CHECK(mockFeederPulses == 2);
+  command("enable feeder");
+  command("add timer: 0 0 0 0 feed");
+  setTime(23, 59, 50);
+  run(80);
+  CHECK(mockFeederPulses == 3);
+  command("feed");
+  CHECK(mockFeederPulses == 4);
+  press(PUSH_BUTTON_FEEDING_PIN);
+  CHECK(mockFeederPulses == 5);
+  CHECK(!on(RELAY_FEEDER_PIN));
+}
+
+static void testUserCommands() {
+  begin("user commands are kept until next automatic change");
+  chkHeaterSwitch.command(false, &chkHeaterSwitch);
+  chkLightSwitch.command(false, &chkLightSwitch);
+  run(600);
+  CHECK(!on(RELAY_HEATER_PIN));
+  CHECK(!on(RELAY_LIGHTS_PIN));
+  CHECK(!chkHeaterSwitch.state);
+  command("turn on: heater");
+  CHECK(on(RELAY_HEATER_PIN));
+  press(PUSH_BUTTON_LIGHTS_PIN);
+  CHECK(on(RELAY_LIGHTS_PIN));
+  press(PUSH_BUTTON_LIGHTS_PIN);
+  CHECK(!on(RELAY_LIGHTS_PIN));
+  setTime(23, 0);
+  run(2);
+  setTime(6, 0);
+  run(2);
+  CHECK(on(RELAY_LIGHTS_PIN));
+  command("Relays OFF");
+  CHECK(!on(RELAY_SUMP_PUMP_PIN));
+  command("restart");
+  CHECK(on(RELAY_SUMP_PUMP_PIN));
+}
+
+static void testModes() {
+  begin("turn off, manual cleaning and restart");
+  press(PUSH_BUTTON_TURN_OFF_PIN);
+  CHECK(!on(RELAY_SUMP_PUMP_PIN) && !on(RELAY_HEATER_PIN) && on(RELAY_LIGHTS_PIN));
+  chkSumpSwitch.command(true, &chkSumpSwitch);
+  run(2);
+  CHECK(!on(RELAY_SUMP_PUMP_PIN));
+  CHECK(sensorState.state == "off");
+  setTime(11, 59, 55);
+  run(70);
+  CHECK(mockFeederPulses == 0);
+  press(PUSH_BUTTON_RESTART_PIN);
+  CHECK(on(RELAY_SUMP_PUMP_PIN));
+  command("manual");
+  run(2);
+  CHECK(sensorState.state == "manual" && !on(RELAY_SUMP_PUMP_PIN));
+  btnRestart.command(&btnRestart);
+  run(2);
+  CHECK(sensorState.state == "running" && on(RELAY_SUMP_PUMP_PIN));
+}
+
+static void testThermostat() {
+  begin("thermostat and temperature sensor failure");
+  mockWaterTemperature = 30;
+  run(12);
+  CHECK(!on(RELAY_HEATER_PIN) && on(RELAY_COOLER_FAN_PIN));
+  CHECK(sensorAlarm.state == "high temperature");
+  chkHeaterSwitch.command(true, &chkHeaterSwitch);
+  run(1);
+  CHECK(!on(RELAY_HEATER_PIN));
+  mockWaterTemperature = 29;
+  run(12);
+  CHECK(on(RELAY_COOLER_FAN_PIN));
+  mockWaterTemperature = 28;
+  run(12);
+  CHECK(on(RELAY_HEATER_PIN) && !on(RELAY_COOLER_FAN_PIN));
+  mockWaterTemperature = -127;
+  run(7);
+  CHECK(on(RELAY_HEATER_PIN));
+  run(20);
+  CHECK(!on(RELAY_HEATER_PIN));
+  CHECK(sensorAlarm.state == "temperature sensor failure");
+  CHECK(_waterTemperature.min >= 27);
+  mockWaterTemperature = 27;
+  run(12);
+  CHECK(on(RELAY_HEATER_PIN));
+}
+
+static void testEvaporation() {
+  begin("evaporation refill");
+  water.enabled = true;
+  water.sump = 9.5;
+  run(3);
+  CHECK(on(RELAY_WATER_REPOSITION_PUMP_PIN));
+  CHECK(!on(RELAY_SUMP_PUMP_PIN) && !on(RELAY_HEATER_PIN));
+  chkSumpSwitch.command(true, &chkSumpSwitch);
+  run(1);
+  CHECK(!on(RELAY_SUMP_PUMP_PIN));
+  run(120);
+  CHECK(!on(RELAY_WATER_REPOSITION_PUMP_PIN) && on(RELAY_SUMP_PUMP_PIN) && on(RELAY_HEATER_PIN));
+  CHECK(water.sump > 10 && water.sump < 14);
+
+  begin("evaporation refill stops when the sensor fails (flood protection)");
+  water.enabled = true;
+  water.sumpSensorBroken = true;
+  run(3600);
+  CHECK(water.refilled < 0.1 * (WATER_REPOSITION_MAX_TIME / 1000 + 5));
+  CHECK(!on(RELAY_WATER_REPOSITION_PUMP_PIN));
+  CHECK(sensorAlarm.state == "pump timeout");
+}
+
+static void testPwc() {
+  begin("partial water change");
+  water.enabled = true;
+  btnStartPWC.command(&btnStartPWC);
+  run(5);
+  CHECK(on(RELAY_DRAIN_PUMP_PIN) && !on(RELAY_SUMP_PUMP_PIN) && !on(RELAY_HEATER_PIN));
+  CHECK(sensorState.state == "pwc");
+  run(1800);
+  CHECK(_mode == MODE_RUNNING && !_pwcFailed);
+  CHECK(!on(RELAY_DRAIN_PUMP_PIN) && !on(RELAY_WATER_REPOSITION_PUMP_PIN) && on(RELAY_SUMP_PUMP_PIN));
+  // aquarium is full again and the water is back at the sump sensor (it cannot measure anything above that)
+  CHECK(water.refilled > 20 && water.tank > 99 && water.sump > 10);
+
+  begin("PWC can be aborted at any time");
+  water.enabled = true;
+  command("pwc");
+  run(5);
+  CHECK(on(RELAY_DRAIN_PUMP_PIN));
+  press(PUSH_BUTTON_TURN_OFF_PIN);
+  CHECK(!on(RELAY_DRAIN_PUMP_PIN));
+
+  begin("PWC stops when the drain sensor fails");
+  water.enabled = true;
+  water.drainSensorBroken = true;
+  command("pwc");
+  run(PWC_DRAIN_MAX_TIME / 1000 + 10);
+  CHECK(!on(RELAY_DRAIN_PUMP_PIN) && _mode == MODE_RUNNING);
+  CHECK(sensorAlarm.state == "pwc failed");
+  run(600);
+  CHECK(!on(RELAY_DRAIN_PUMP_PIN) && sensorAlarm.state == "pwc failed");
+  command("restart");
+  run(2);
+  CHECK(sensorAlarm.state == "low water level");
+
+  begin("PWC stops when the water container is empty");
+  water.enabled = true;
+  water.emptyContainer = true;
+  command("pwc");
+  run(3600);
+  CHECK(_mode == MODE_RUNNING && _pwcFailed && !on(RELAY_WATER_REPOSITION_PUMP_PIN));
+  CHECK(!on(RELAY_SUMP_PUMP_PIN));
+}
+
+static void testPersistence() {
+  begin("timers and configurations survive a restart");
+  command("add timer: 1 2 3 4 cooler");
+  command("delete timer: 1");
+  command("disable timer: 0");
+  lblTemperatureMax.command(HANumeric(30.5), &lblTemperatureMax);
+  lblFeederTurns.command(HANumeric(3), &lblFeederTurns);
+  btnSave.command(&btnSave);
+  _temperatureMax = 0;
+  _feederTurns = 1;
+  cleanTimers();
+  reboot();
+  CHECK(fabs(_temperatureMax - 30.5) < 0.01);
+  CHECK(_feederTurns == 3);
+  CHECK(_timers[0].active && !_timers[0].enabled);
+  CHECK(!_timers[1].active);
+  CHECK(_timers[5].active && _timers[5].relayIndex == RELAY_COOLER && _timers[5].turnOffHour == 3 && _timers[5].turnOffMinute == 4);
+  command("delete all timers");
+  reboot();
+  CHECK(!_timersEnabled && !_timers[0].active);
+  command("default timers");
+  reboot();
+  CHECK(_timersEnabled && _timers[4].active);
+}
+
+static void testInvalidCommands() {
+  begin("invalid commands");
+  const std::vector<timer> before(_timers, _timers + MAX_NUMBER_OF_TIMERS);
+  const char* commands[] = {"", ":", ": ", "add timer: 25 0 1 0 light", "add timer: 1 0 1 0 light", "add timer: 1 0 2 0 lights",
+    "add timer: 1 0 2", "update timer: 99 1 0 2 0", "delete timer: 50", "enable timer: x", "turn on: pump",
+    "this message is much longer than the largest command that could be accepted by the sketch"};
+  for (const char* text : commands)
+    command(text);
+  CHECK(memcmp(before.data(), _timers, sizeof(_timers)) == 0);
+  for (int i = 0; i < MAX_NUMBER_OF_TIMERS + 5; i++)
+    command("add timer: 1 0 2 0 light");
+  CHECK(_timers[MAX_NUMBER_OF_TIMERS - 1].active);
+}
+
+static void testTimeSynchronization() {
+  begin("time synchronization");
+  send(MQTT_TIME_SYNC_TOPIC, "25 12 2026 21 43 07");
+  run(1);
+  CHECK(_now.year() == 2026 && _now.month() == 12 && _now.day() == 25 && _now.hour() == 21 && _now.minute() == 43);
+  send(MQTT_TIME_SYNC_TOPIC, "31 02 2026 10 00 00");
+  send(MQTT_TIME_SYNC_TOPIC, "unavailable");
+  run(1);
+  CHECK(_now.month() == 12 && _now.hour() == 21);
+}
+
+static void testStatesMessage() {
+  begin("states message (json)");
+  command("states");
+  CHECK(mockPublished.size() == 1);
+  if (mockPublished.empty())
+    return;
+  // validated by "run.py"
+  printf("JSON %s\n", mockPublished[0].second.c_str());
+}
+
+static void testMissingHardware() {
+  begin("works without clock, ethernet and sensors");
+  mockHasClock = false;
+  mockHasEthernet = false;
+  mockWaterTemperature = -127;
+  mockHumidity = NAN;
+  reboot();
+  run(60);
+  CHECK(on(RELAY_LIGHTS_PIN) && on(RELAY_SUMP_PUMP_PIN) && !on(RELAY_HEATER_PIN));
+  CHECK(!isnan(_airHumidity.average));
+  mockAirTemperature = 25;
+
+  begin("does not connect while a pump is running");
+  mockHasBroker = false;
+  mockConnections = 0;
+  run(120);
+  CHECK(mockConnections >= 2 && mockConnections <= 5);
+  water.enabled = true;
+  water.sump = 0;
+  run(3);
+  CHECK(on(RELAY_WATER_REPOSITION_PUMP_PIN));
+  mockConnections = 0;
+  run(60);
+  CHECK(on(RELAY_WATER_REPOSITION_PUMP_PIN) && mockConnections == 0);
+}
+
+static void testWeather() {
+  begin("weather forecast");
+  CHECK(getForecast() == WEATHER_NO_FORECAST);
+  run(3 * 3600 + 60);
+  CHECK(getForecast() == WEATHER_NO_CHANGES);
+  for (int i = 0; i < 180; i++) {
+    mockPressure -= 5;
+    run(60);
+  }
+  CHECK(getForecast() == WEATHER_THUNDERSTORM);
+  CHECK(forecastFromTrend(2, 60) == WEATHER_GOOD && forecastFromTrend(0, 20) == WEATHER_DRY && forecastFromTrend(-2, 60) == WEATHER_LIGHT_RAIN);
+}
+
+static void testClockOverflow() {
+  begin("millis() overflow (each 49 days)");
+  // host "unsigned long" may have 64 bits: just checks the arithmetic of the tasks near the 32 bits limit
+  if (sizeof(unsigned long) == 4) {
+    mockMillis = (unsigned long)-30000;
+    setTime(10, 0);
+    water.enabled = true;
+    command("pwc");
+    run(20);
+    CHECK(on(RELAY_DRAIN_PUMP_PIN));
+    for (int i = 0; i < 1000; i++) {
+      loop();
+      mockMillis += 20;
+      water.step(0.02);
+    }
+    CHECK(on(RELAY_DRAIN_PUMP_PIN) && _mode == MODE_PWC);
+  }
+}
+
+int main() {
+  testNormalOperation();
+  testLevelPumpNeverBlinks();
+  testTimers();
+  testFeeding();
+  testUserCommands();
+  testModes();
+  testThermostat();
+  testEvaporation();
+  testPwc();
+  testPersistence();
+  testInvalidCommands();
+  testTimeSynchronization();
+  testStatesMessage();
+  testMissingHardware();
+  testWeather();
+  testClockOverflow();
+  printf("%s (%d failures)\n", failures ? "FAILED" : "OK", failures);
+  return failures ? 1 : 0;
+}
