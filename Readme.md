@@ -43,6 +43,7 @@
      - timers and alarm bounds are saved on EEPROM
      - timers over midnight (e.g., 20:00 to 05:00)
      - [Wi-fi](#lan-or-wi-fi) as an alternative to the RJ45 cable (ESP32 module)
+     - [voice commands](#voice-commands-google-home) guide (Google Home)
      - automated tests
    - version 2.0: IoT 
      - home assistant integration (MQTT)
@@ -673,6 +674,68 @@ mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t ha/datetime -m "31 12 20
 ```
 
 **[IMPORTANT]** never publish commands with the "*retain*" flag (`-r`): the broker would send them again at each reconnection, and that may turn on a pump by itself.
+
+## Voice commands (Google Home)
+
+Voice commands work through home assistant: nothing changes on the sketches (neither on [LAN nor on Wi-fi](#lan-or-wi-fi)).
+
+**[IMPORTANT]** expose **only** the entities of this table. A misunderstood sentence should never turn on a pump, change the heater or start a partial water change (PWC): do not expose the other switches, buttons and numbers.
+
+| Entity                 | Type   | What to say (example)                                 |
+|------------------------|--------|-------------------------------------------------------|
+| Tank Light             | light  | "Hey Google, turn on the Tank Light"                  |
+| Tank Water Temperature | sensor | "Hey Google, what is the Tank Water Temperature?"     |
+| Air Temperature        | sensor | "Hey Google, what is the Air Temperature?"            |
+| Humidity               | sensor | "Hey Google, what is the Humidity?"                   |
+| Tank Feed              | button | "Hey Google, activate Tank Feed" (buttons are scenes) |
+
+  - Each "Tank Feed" command feeds the fishes: if Google does not answer, look at the feeder before repeating it.
+  - Do not mistake "Tank Feed" (feeds now) for "Tank Feeder" (enables/disables the feeding timers), which should not be exposed.
+  - "Turn off all the lights" also turns off the aquarium: see [who controls the relays](#who-controls-the-relays).
+  - pH and alarms are not supported by Google Home: check them on home assistant.
+
+### Option 1: Home Assistant Link (easier, paid after the free trial)
+
+  1. Connect home assistant to Google Home: see [Home Assistant Link](https://www.home-assistant.io/link/).
+  2. On "*Settings*" -> "*Voice assistants*", keep "*Expose new entities*" turned **off** on the Google Home card.
+  3. On the same card, select the number of exposed entities, then "*Expose entities*", and choose only the 5 entities above.
+  4. Say "Hey Google, sync my devices".
+
+### Option 2: manual setup (no subscription)
+
+It requires a Google project and access to your home assistant from the internet (HTTPS): follow the [official guide](https://www.home-assistant.io/integrations/google_assistant/). Then use on *configuration.yaml*:
+
+```yaml
+google_assistant:
+  project_id: YOUR_PROJECT_ID
+  service_account: !include SERVICE_ACCOUNT.json
+  report_state: true
+  expose_by_default: false        # [IMPORTANT] the default is true: it would expose the pumps and the heater!
+  entity_config:
+    light.aquarioino_lights:
+      name: Tank Light
+      expose: true
+    sensor.aquarioino_water_temperature_sensor:
+      name: Tank Water Temperature
+      expose: true
+    sensor.aquarioino_air_temperature_sensor:
+      name: Air Temperature
+      expose: true
+    sensor.aquarioino_air_humidity_sensor:
+      name: Humidity
+      expose: true
+    button.aquarioino_feed_button:
+      name: Tank Feed
+      expose: true
+```
+
+Home assistant may have chosen other entity ids: check them on "*Settings*" -> "*Devices & services*" -> "*Entities*". Restart home assistant, and say "Hey Google, sync my devices".
+
+**[IMPORTANT]** *SERVICE_ACCOUNT.json* is a password: never publish it.
+
+### Checking
+
+On the Google Home app, no pump, heater, timer or "Tank PWC" should be listed. If one of them is there, stop exposing it before using the voice commands.
 
 ## Circuit wiring
 
