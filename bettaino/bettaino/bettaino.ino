@@ -14,7 +14,7 @@
 //          `\\  \,.-'`
 //
 //------------------------------------------------------------------------------------------------------------------
-// source code: https://github.com/fortalbrz/aquarioino/betaino/
+// source code: https://github.com/fortalbrz/aquarioino/tree/main/bettaino
 //
 // Overview:
 //
@@ -74,8 +74,8 @@
 // Circuit Wiring Instruction:
 //   - NodeMCU (GND) --> power supply 5vdc (negative/Gnd)
 //   - NodeMCU (Vin) --> power supply 5vdc (positive/Vcc)
-//   - Relay 4 ch (VCC) --> power supply 5vdc (negative/Gnd)
-//   - Relay 4 ch (GND) --> power supply 5vdc (positive/Vcc)
+//   - Relay 4 ch (VCC) --> power supply 5vdc (positive/Vcc)
+//   - Relay 4 ch (GND) --> power supply 5vdc (negative/Gnd)
 //   - Relay 4 ch (In 1) --> NodeMCU (D4)
 //   - Relay 4 ch (In 2) --> NodeMCU (D5)
 //   - Relay 4 ch (In 3) --> NodeMCU (D6)
@@ -131,7 +131,8 @@
 //    - on "Additonal boards manager", set the value "http://arduino.esp8266.com/stable/package_esp8266com_index.json"
 //    - go to Tools > Board > Board Manager
 //    - search for “ESP8266”
-//    - install the ESP8266 Community package ("esp8266" by ESP8266 Community)//   
+//    - install the ESP8266 Community package ("esp8266" by ESP8266 Community)
+//    - on library manager, install "PubSubClient" (Nick O'Leary) and "ArduinoJson" (Benoit Blanchon, version 7)
 //    - select board "NodeMCU 1.0 (ESP-12E Module)" and coonected COM port (checks at Windows "device manager")
 //    - select "Sketch" > "Upload"
 //
@@ -155,9 +156,11 @@
 //   - MQTT_USERNAME: mqtt broker username (required)
 //   - MQTT_PASSWORD: mqtt broker password (required)
 //   - MQTT_DEVICE_ID: MQTT session identifier (changes for more then one gardeino on the same MQTT broker)
-//   - ENABLE_WATER_REPOSITION: enables/disables water level sensors (disable it to not use the water level sensors)
+//   - ENABLE_WATER_REPOSITION: enables/disables the water reposition pump
+//   - USE_WATER_LEVEL_SENSOR: enables/disables the water level sensor (disable it if there is no sensor)
 //   - WATER_SENSOR_LOW_LEVEL_TIME: waiting time ensures "low water level": avoids false positives, in miliseconds (default: 1s)
 //   - WATER_SENSOR_HIGH_LEVEL_TIME: waiting time to ensure some margin to the "water refill", in miliseconds (default: 20 s)
+//   - WATER_REPOSITION_MAX_TIME: maximum run of the water reposition pump, in miliseconds (default: 5 min) - set it just above the time that your pump needs!
 //   - DEBUG_MODE: enables/disables serial monitor debugging messages
 //   - WIRING_TEST_MODE: enables/disables a wiring test mode
 //   - PLAY_TUNES: enables play music themes
@@ -178,7 +181,7 @@
 //         "play [sw/dv/tetris/mario/got/gf/nokia/notice]": plays an tune by name [for any notification] (none for random)
 //         "emergency on/off": emergency alarm [for any notification]
 //         "sensor on/off": enables/disables the water level sensor to block the sump pump [debug only]
-//         "relays on/off": turn on/off all relays [debug only]
+//         "relays on/off": turn on/off all relays and suspends the pumps automation until "sensor on" [debug only]
 //         "refresh": update MQTT state [debug only]
 //    - bettaino/state: retrieves NodeMCU states as json [bettaino -> home assistant]
 //         {
@@ -187,6 +190,7 @@
 //            "repo": "off",               // relay #4 state (water reposition pump): [on/off]
 //            "sump_en": "on",             // sump pump automation routine enabled: [on/off]
 //            "repo_en": "off",            // water reposition pump automation routine enabled: [on/off]
+//            "repo_fail": "off",          // water reposition pump was blocked by its maximum time (send "repo enable" to release): [on/off]
 //            "alarm": "on",               // play a alarm sound on low water level: [on/off]
 //            "sensor": "on",              // water level sensor enabled to block the sump pump: [on/off]
 //            "water_low": "off",          // low water level: [on/off]
@@ -203,6 +207,7 @@
 #define DEBUG_MODE false                              // enables/disables serial debugging messages
 #define WIRING_TEST_MODE false                        // enables/disables testing mode
 #define ENABLE_WATER_REPOSITION true                  // true for enable water reposition (reposition pump), false otherwise
+#define USE_WATER_LEVEL_SENSOR true                   // true if there is a water level sensor (protects the sump pump), false otherwise
 #define PLAY_TUNES true                               // enables play music
 //------------------------------------------------------------------------------------------------------------------
 //
@@ -218,8 +223,8 @@
 #define MQTT_USERNAME "mqtt-user"                     // MQTT broker username (required)
 #define MQTT_PASSWORD "mqtt-password"                 // MQTT broker password (required) 
 // MQTT topics
-#define MQTT_COMMAND_TOPIC "bettaino/cmd"             // MQTT topic for send door commands (e.g., open from door)
-#define MQTT_STATUS_TOPIC "bettaino/status"           // MQTT topic for doorbell status
+#define MQTT_COMMAND_TOPIC "bettaino/cmd"             // MQTT topic for commands
+#define MQTT_STATUS_TOPIC "bettaino/state"            // MQTT topic for states
 #define MQTT_AVAILABILITY_TOPIC "bettaino/available"  // MQTT topic for availability notification (home assistant "unavailable" state)
 #define MQTT_DEVICE_ID "bettaino_12fmo43iowerwe2"     // MQTT session identifier
 // others
@@ -229,11 +234,13 @@
 #define TIME_ZONE_GMT_SHIFT -3                        // timezone as GMT shift in hours (e.g. -3 for GMT-3) 
 #define MQTT_STATUS_UPDATE_TIME 300000                // maximum time to send the MQTT state update, in miliseconds (default: 5 min)
 #define MQTT_AVAILABILITY_TIME 60000                  // elapsed time to send MQTT availability, in miliseconds (default: 1 min)
-#define BUTTON_SINGLE_PUSH_TIME 300                   // time to avoid double push button press, in miliseconds (better usability)
-#define BUZZER_POWER_ON_TIME 800                      // default buzzen power on time, in miliseconds (beep)
+#define BUTTON_SINGLE_PUSH_TIME 300                   // feeder pulse and time to avoid double push button press, in miliseconds
 #define WATER_SENSOR_LOW_LEVEL_TIME 1000              // waiting time ensures "low water level": avoids false positives, in miliseconds (default: 1s)
 #define WATER_SENSOR_HIGH_LEVEL_TIME 20000            // waiting time  to ensure some margin to the "water refill", in miliseconds (default: 20 s)
-#define LOOP_TIME 200                                 // processor loop timer, in miliseconds
+#define WATER_REPOSITION_MAX_TIME 300000UL            // maximum run of the water reposition pump (avoids floods if the sensor fails), in miliseconds (default: 5 min)
+#define MQTT_RETRY_TIME 15000                         // elapsed time between MQTT connection attempts, in miliseconds
+#define MQTT_CONNECT_TIMEOUT 2000                     // maximum time waiting for the MQTT broker, in miliseconds
+#define LOOP_TIME 200                                 // water level checking time, in miliseconds
 #define SERIAL_BAUDRATE 9600                          // serial monitor baud rate (only for debuging)
 #define EEPROM_CRC 0x18                               // eeprom error check
 #define RELAY_SIZE 4                                  // relay module number of channels 
@@ -284,42 +291,47 @@
 // librarys (see doc above)
 #include <ESP8266WiFi.h>
 #include <PubSubClient.h>
-#if (KEEP_SILENCE_TIME == true)
-  // requires time server to check silence times
-  #include <NTPClient.h>
-  #include <WiFiUdp.h>
-#endif
 #include <ArduinoJson.h>
 #include <EEPROM.h>
+#include <time.h>
 
 WiFiClient espClient;
 PubSubClient MQTT(espClient);
 
-#if (KEEP_SILENCE_TIME == true)
-  // requires time server to check silence times
-  WiFiUDP ntpUDP;
-  NTPClient timeClient(ntpUDP, "pool.ntp.org");
-#endif
 //
 // internal states (globals)
 //
 bool _lightOn = false;         // fish tank light is on
 bool _sumpOn = false;          // fish tank sump pump is on
 bool _repoOn = false;          // water reposition pump is turned on
+bool _repoBlocked = false;     // water reposition pump exceeded its maximum time
 bool _lowWaterLevel = false;   // low water level is detected
-bool _sensorEnabled = true;    // water level sensor is enabled
+bool _sensorEnabled = USE_WATER_LEVEL_SENSOR; // water level sensor is enabled
 bool _sumpEnabled = true;      // sump pump is enabled
 bool _repoEnabled = true;      // water reposition pump is enabled
 bool _alarmEnabled = true;     // alarm is enabled
+bool _relaysDebug = false;     // relays are being tested: pumps automation is suspended
+bool _statesChanged = true;    // there are changes to publish
+bool _feeding = false;         // feeder button is "pressed"
 byte _state = 0x00;            // current water level sensor state
+volatile bool _lightButtonPressed = false;
+volatile bool _feedButtonPressed = false;
 
-unsigned int _counter = 0;
-unsigned int _currentHour = 12;
+unsigned long _stateTime = 0;
+unsigned long _repoTime = 0;
+unsigned long _feedTime = 0;
+unsigned long _lastLoopTime = 0;
+unsigned long _lastConnectionTime = 0;
+unsigned long _lastWifiWarningTime = 0;
 unsigned long _lastAvailabilityTime = 0;
 unsigned long _lastStatusUpdateTime = 0;
 unsigned long _lastLowWaterLevelWarningTime = 0;
+// buzzer
+unsigned int _beepSteps = 0;
+unsigned long _beepTime = 0;
+unsigned long _buzzerNextTime = 0;
 // relays pins cache
-byte RELAY_PINS[] = {RELAY_FEEDER_PIN, RELAY_LIGHT_PIN, RELAY_SUMP_PUMP_PIN, RELAY_WATER_REPOSITION_PUMP_PIN};
+const byte RELAY_PINS[] = {RELAY_FEEDER_PIN, RELAY_LIGHT_PIN, RELAY_SUMP_PUMP_PIN, RELAY_WATER_REPOSITION_PUMP_PIN};
 
 #if (PLAY_TUNES == true)
   /* ----------------------------------------------------------------------
@@ -417,16 +429,13 @@ byte RELAY_PINS[] = {RELAY_FEEDER_PIN, RELAY_LIGHT_PIN, RELAY_SUMP_PUMP_PIN, REL
   #define NOTE_DS8 4978
   #define REST 0
 
-  // change this to whichever pin you want to use
-  int buzzer = BUZZER_PIN;
-
-  // notes of the moledy followed by the duration.
+  // notes of the melody followed by the duration.
   // a 4 means a quarter note, 8 an eighteenth , 16 sixteenth, so on
   // !!negative numbers are used to represent dotted notes,
   // so -4 means a dotted quarter note, that is, a quarter plus an eighteenth!!
   
   // star wars theme
-  int melody_star_wars[] = {
+  const int16_t melody_star_wars[] PROGMEM = {
     NOTE_F5, 2, NOTE_C6, 2,
     NOTE_AS5, 8, NOTE_A5, 8, NOTE_G5, 8, NOTE_F6, 2, NOTE_C6, 4,
     NOTE_AS5, 8, NOTE_A5, 8, NOTE_G5, 8, NOTE_F6, 2, NOTE_C6, 4,
@@ -434,7 +443,7 @@ byte RELAY_PINS[] = {RELAY_FEEDER_PIN, RELAY_LIGHT_PIN, RELAY_SUMP_PUMP_PIN, REL
   };
 
   // darth vader imperial march
-  int melody_darth_vader[] = {  
+  const int16_t melody_darth_vader[] PROGMEM = {  
     NOTE_A4,4, NOTE_A4,4, NOTE_A4,4, NOTE_F4,-8, NOTE_C5,16,
     NOTE_A4,4, NOTE_F4,-8, NOTE_C5,16, NOTE_A4,2,//4
     NOTE_E5,4, NOTE_E5,4, NOTE_E5,4, NOTE_F5,-8, NOTE_C5,16,
@@ -446,7 +455,7 @@ byte RELAY_PINS[] = {RELAY_FEEDER_PIN, RELAY_LIGHT_PIN, RELAY_SUMP_PUMP_PIN, REL
   };
 
   // tetris
-  int melody_tetris[] = {
+  const int16_t melody_tetris[] PROGMEM = {
     NOTE_E5, 4,  NOTE_B4,8,  NOTE_C5,8,  NOTE_D5,4,  NOTE_C5,8,  NOTE_B4,8,
     NOTE_A4, 4,  NOTE_A4,8,  NOTE_C5,8,  NOTE_E5,4,  NOTE_D5,8,  NOTE_C5,8,
     NOTE_B4, -4,  NOTE_C5,8,  NOTE_D5,4,  NOTE_E5,4,
@@ -458,7 +467,7 @@ byte RELAY_PINS[] = {RELAY_FEEDER_PIN, RELAY_LIGHT_PIN, RELAY_SUMP_PUMP_PIN, REL
   };
 
   // super mario bros
-  int melody_mario[] = {
+  const int16_t melody_mario[] PROGMEM = {
     NOTE_E5,8, NOTE_E5,8, REST,8, NOTE_E5,8, REST,8, NOTE_C5,8, NOTE_E5,8, //1
     NOTE_G5,4, REST,4, NOTE_G4,8, REST,4, 
     NOTE_C5,-4, NOTE_G4,8, REST,4, NOTE_E4,-4, // 3
@@ -482,7 +491,7 @@ byte RELAY_PINS[] = {RELAY_FEEDER_PIN, RELAY_LIGHT_PIN, RELAY_SUMP_PUMP_PIN, REL
   };
 
   // game of thrones theme
-  int melody_game_of_thrones[] = {
+  const int16_t melody_game_of_thrones[] PROGMEM = {
     NOTE_G4,8, NOTE_C4,8, NOTE_DS4,16, NOTE_F4,16, NOTE_G4,8, NOTE_C4,8, NOTE_DS4,16, NOTE_F4,16, //1
     NOTE_G4,8, NOTE_C4,8, NOTE_DS4,16, NOTE_F4,16, NOTE_G4,8, NOTE_C4,8, NOTE_DS4,16, NOTE_F4,16,
     NOTE_G4,8, NOTE_C4,8, NOTE_E4,16, NOTE_F4,16, NOTE_G4,8, NOTE_C4,8, NOTE_E4,16, NOTE_F4,16,
@@ -497,7 +506,7 @@ byte RELAY_PINS[] = {RELAY_FEEDER_PIN, RELAY_LIGHT_PIN, RELAY_SUMP_PUMP_PIN, REL
   };
 
   // godfather theme
-  int melody_godfather[] = {
+  const int16_t melody_godfather[] PROGMEM = {
     REST, 4, REST, 8, REST, 8, REST, 8, NOTE_E4, 8, NOTE_A4, 8, NOTE_C5, 8, //1
     NOTE_B4, 8, NOTE_A4, 8, NOTE_C5, 8, NOTE_A4, 8, NOTE_B4, 8, NOTE_A4, 8, NOTE_F4, 8, NOTE_G4, 8,
     NOTE_E4, 2, NOTE_E4, 8, NOTE_A4, 8, NOTE_C5, 8,
@@ -511,47 +520,34 @@ byte RELAY_PINS[] = {RELAY_FEEDER_PIN, RELAY_LIGHT_PIN, RELAY_SUMP_PUMP_PIN, REL
   };
 
   // nokia ringtone 
-  int melody_nokia[] = {
+  const int16_t melody_nokia[] PROGMEM = {
     NOTE_E5, 8, NOTE_D5, 8, NOTE_FS4, 4, NOTE_GS4, 4, 
     NOTE_CS5, 8, NOTE_B4, 8, NOTE_D4, 4, NOTE_E4, 4, 
     NOTE_B4, 8, NOTE_A4, 8, NOTE_CS4, 4, NOTE_E4, 4,
     NOTE_A4, 2, 
   };
 
+  struct Melody {
+    const int16_t* notes;
+    unsigned int size;         // number of values (two for each note: pitch and duration)
+    unsigned int tempo;        // change this to make the song slower or faster
+  };
+  #define MELODY(notes, tempo) {notes, sizeof(notes) / sizeof(notes[0]), tempo}
+
   // available melodies
-  int *pmelodies[]=
-  {
-    melody_star_wars,
-    melody_darth_vader,
-    melody_tetris,
-    melody_mario,
-    melody_game_of_thrones,
-    melody_godfather,
-    melody_nokia
+  const Melody MELODIES[] = {
+    MELODY(melody_star_wars, 108),
+    MELODY(melody_darth_vader, 120),
+    MELODY(melody_tetris, 144),
+    MELODY(melody_mario, 200),
+    MELODY(melody_game_of_thrones, 85),
+    MELODY(melody_godfather, 80),
+    MELODY(melody_nokia, 180)
   };
+  #define NUMBER_OF_TUNES (sizeof(MELODIES) / sizeof(MELODIES[0]))
 
-  // change this to make the song slower or faster
-  int tempo[] = 
-  {
-    108, 
-    120, 
-    144, 
-    200,
-    85,
-    80,
-    180
-  };
-
-  int notes[] = 
-  {
-    sizeof(melody_star_wars) / sizeof(melody_star_wars[0]) / 2,
-    sizeof(melody_darth_vader) / sizeof(melody_darth_vader[0]) / 2,
-    sizeof(melody_tetris) / sizeof(melody_tetris[0]) / 2,
-    sizeof(melody_mario) / sizeof(melody_mario[0]) / 2,
-    sizeof(melody_game_of_thrones) / sizeof(melody_game_of_thrones[0]) / 2,
-    sizeof(melody_godfather) / sizeof(melody_godfather[0]) / 2,
-    sizeof(melody_nokia) / sizeof(melody_nokia[0]) / 2
-  };
+  int _tune = -1;              // current tune (-1 for none)
+  unsigned int _tuneNote = 0;  // next note
 
 #endif
 
@@ -562,24 +558,29 @@ byte RELAY_PINS[] = {RELAY_FEEDER_PIN, RELAY_LIGHT_PIN, RELAY_SUMP_PUMP_PIN, REL
 // prototypes
 //
 //------------------------------------------------------------------------------------------------------------------
-void connectWiFi();
-void connectMQTT();
+void onFeedPushButton();
+void onLightPushButton();
+void handleButtons();
+void feed();
+void updateFeeder();
+void updateWaterLevel();
+void updatePumps();
+void setState(byte state);
+void setRelay(byte relayPin, bool state);
 void onMessage(char* topic, byte* payload, unsigned int length);
-void updateStates();
-ICACHE_RAM_ATTR void onFeedPushButton();
-ICACHE_RAM_ATTR void onLightPushButton();
+void handleNetwork();
+void connectMQTT();
+void publishStates();
 void alarm();
+void beep(uint8_t n, unsigned long time);
 void playTune(unsigned int song);
-void setRelay(const unsigned int& relayPin, bool state);
+void stopTune();
+void updateBuzzer();
 void loadConfig();
 void saveConfig();
-void beep(const uint8_t& n, const unsigned long& time);
-void setState(const byte& state);
 void wiringTest();
-const int getCurrentHour();
-const bool isSilent();
-String getMacAddress();
-String toStr(const bool& value);
+bool isSilent();
+const char* toStr(bool value);
 
 //--------------------------------------------------------------------------------------------------
 //
@@ -587,233 +588,269 @@ String toStr(const bool& value);
 //
 //--------------------------------------------------------------------------------------------------
 
-
 void setup() {
   //
   // initialization
   //
-  #if (DEBUG_MODE == true)
+  #if (DEBUG_MODE == true || WIRING_TEST_MODE == true)
     Serial.begin(SERIAL_BAUDRATE);
-    Serial.println(F(" "));
+    Serial.println();
     Serial.println(F("-- Debug Mode --"));
   #endif
 
   // start eeprom for 2 bytes
   EEPROM.begin(2);
+  loadConfig();
 
   // relays
-  for(unsigned int i = 0; i < RELAY_SIZE; i++) {    
-    pinMode(RELAY_PINS[i], OUTPUT);
-    // relays off (security)
+  for (unsigned int i = 0; i < RELAY_SIZE; i++) {
+    // relays off (active LOW): sets the level before the pin mode, or the relays blink on startup
     digitalWrite(RELAY_PINS[i], HIGH);
+    pinMode(RELAY_PINS[i], OUTPUT);
   }
 
   // buzzer
+  digitalWrite(BUZZER_PIN, LOW);
   pinMode(BUZZER_PIN, OUTPUT);
-  
+
   // push buttons
   pinMode(PUSH_BUTTON_FEEDING_PIN, INPUT_PULLUP);
   pinMode(PUSH_BUTTON_LIGHT_PIN, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(PUSH_BUTTON_FEEDING_PIN), onFeedPushButton, FALLING);
   attachInterrupt(digitalPinToInterrupt(PUSH_BUTTON_LIGHT_PIN), onLightPushButton, FALLING);
-  
+
   // starting beep
   beep(1, 100);
 
-  // wifi connect
-  #if (DEBUG_MODE == true)
-    Serial.print(F("Connecting to wifi network: "));
-    Serial.println(WIFI_SSID);
-  #endif
-
-  delay(50);
-  // Wi-fi connection
-  connectWiFi();
-
-  // MQTT broker setup
-  MQTT.setServer(MQTT_BROKER_ADDRESS, MQTT_BROKER_PORT);
   #if (WIRING_TEST_MODE == false)
+    // Wi-fi connection (in background)
+    WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(true);
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    #if (KEEP_SILENCE_TIME == true)
+      // time server (in background)
+      configTime(TIME_ZONE_GMT_SHIFT * 3600, 0, "pool.ntp.org");
+    #endif
+
+    // MQTT broker setup
+    espClient.setTimeout(MQTT_CONNECT_TIMEOUT);
+    MQTT.setServer(MQTT_BROKER_ADDRESS, MQTT_BROKER_PORT);
+    MQTT.setSocketTimeout(MQTT_CONNECT_TIMEOUT / 1000);
+    // the states message does not fit on default size (256 bytes)
+    MQTT.setBufferSize(512);
     MQTT.setCallback(onMessage);
-    
-    loadConfig();
-    delay(250);
-    updateStates();
-  #endif
-  
-  #if (DEBUG_MODE == true)
-    Serial.println(F("Setup finished"));  
-  #else
-    setRelay(RELAY_SUMP_PUMP_PIN, true);
   #endif
 }
 
 
 void loop() {
   //
-  // main loop
+  // main loop: nothing here waits, so the water level is always being checked (even without network)
   //
   #if (WIRING_TEST_MODE == true)
     // wiring test routine
     wiringTest();
-    delay(2000);
     return;
   #endif
 
-  //
-  // keeps MQTT connection alive
-  //
-  if (!MQTT.connected())
-    connectMQTT();
+  handleButtons();
+  updateFeeder();
+  updateBuzzer();
 
-  // sends MQTT "availability" message
-  if ((millis() - _lastAvailabilityTime) > MQTT_AVAILABILITY_TIME) {
-    MQTT.publish(MQTT_AVAILABILITY_TOPIC, "online");
-    _lastAvailabilityTime = millis();
+  if (millis() - _lastLoopTime >= LOOP_TIME) {
+    _lastLoopTime = millis();
+    updateWaterLevel();
+    updatePumps();
   }
 
-  bool sumpOn = true;
-  if (_sensorEnabled) {    
-    // checks sump tank water level
-    bool lowWaterLevel = analogRead(WATER_LOW_LEVEL_SENSOR_PIN) == 0;    
-    //
-    // water level state machine (finite automata): avoids false positive/negatives
-    //
-    //  water level ok        wait some    low water level       wait some 
-    //       (0) -[water low]-> (1) -----------> (2) -[water ok]-> (3)
-    //         <---------------------------------------------------- 
-    //    
-    switch (_state) {
-      //
-      // state "0": water level ok (sump on)
-      //
-      case 0x00:        
-        // turns on sump pump
-        sumpOn = true;
-        if (lowWaterLevel) 
-          // got to waiting state (if low level sensor)
-          setState(0x01);                        
-        break;
-      //
-      // state "1": waiting to confirm low water level!
-      //
-      case 0x01:        
-        sumpOn = true;
-        if (!lowWaterLevel) {
-          // false alarm!
-          setState(0x00);
-        }
-        else {
-          _counter++;
-          if (_counter * LOOP_TIME > WATER_SENSOR_LOW_LEVEL_TIME) 
-            // confirmed: go to low water level state!
-            setState(0x02);                     
-        }       
-        break;
-      //
-      // state "2": low water level (sump off)
-      //
-      case 0x02:
-        // turns off sump pump (low water level!)
-        sumpOn = false;
-        if (!lowWaterLevel)
-          // water seens to be refilled: got to waiting state
-          setState(0x03);        
-        break;
+  handleNetwork();
+  // let the Wi-fi stack work
+  delay(1);
+}
 
-      case 0x03:
-        // state: waiting to confirm water level is ok again!
-        sumpOn = false;
-        if (lowWaterLevel){
-          // false alarm
-          setState(0x02);
-        } else {
-          _counter++;
-          if (_counter * LOOP_TIME > WATER_SENSOR_HIGH_LEVEL_TIME) 
-            // confirmed: go to water level ok!
-            setState(0x00);
-        }        
-        break;
-    }
-  }
-  else
-  {
-    // default: no state transitions
+//--------------------------------------------------------------------------------------------------
+//
+// water level & pumps
+//
+//--------------------------------------------------------------------------------------------------
+
+void updateWaterLevel() {
+  //
+  // water level state machine (finite automata): avoids false positive/negatives
+  //
+  //  water level ok        wait some    low water level       wait some 
+  //       (0) -[water low]-> (1) -----------> (2) -[water ok]-> (3)
+  //         <---------------------------------------------------- 
+  //    
+  if (!_sensorEnabled) {
     setState(0x00);
+    return;
   }
 
-  // stops sump pump if the water level is low (protects the sump pump)  
-  setRelay(RELAY_SUMP_PUMP_PIN, sumpOn);
-  
-  // refills the sump tank with fresh water (if enabled)
-  #if (ENABLE_WATER_REPOSITION == true)
-    if (_repoEnabled) {
-      // water reposition pump is turn on on low water level (confirmed)
-      setRelay(RELAY_WATER_REPOSITION_PUMP_PIN, !sumpOn);
-    } else {
-      // disable water reposition pump and play an alarm
-      setRelay(RELAY_WATER_REPOSITION_PUMP_PIN, false);
-      if (_state == 0x02)
-        alarm();
-    }
-  #else
-    // disable water reposition pump and play an alarm
+  // sensor is opened (0 v) when the water is low. It is an analog pin: never expects exactly zero!
+  const bool lowWaterLevel = analogRead(WATER_LOW_LEVEL_SENSOR_PIN) < 512;
+  const unsigned long elapsed = millis() - _stateTime;
+  switch (_state) {
+    // state "0": water level ok (sump on)
+    case 0x00:
+      if (lowWaterLevel)
+        setState(0x01);
+      break;
+    // state "1": waiting to confirm low water level!
+    case 0x01:
+      if (!lowWaterLevel)
+        // false alarm!
+        setState(0x00);
+      else if (elapsed > WATER_SENSOR_LOW_LEVEL_TIME)
+        setState(0x02);
+      break;
+    // state "2": low water level (sump off)
+    case 0x02:
+      if (!lowWaterLevel)
+        // water seens to be refilled
+        setState(0x03);
+      break;
+    // state "3": waiting to confirm water level is ok again!
+    case 0x03:
+      if (lowWaterLevel)
+        // false alarm
+        setState(0x02);
+      else if (elapsed > WATER_SENSOR_HIGH_LEVEL_TIME)
+        setState(0x00);
+      break;
+  }
+}
+
+void setState(byte state) {
+  //
+  // set water level finite machine state 
+  //
+  if (_state == state)
+    // nothing to do
+    return;
+  _state = state;
+  _stateTime = millis();
+  _statesChanged = true;
+}
+
+void updatePumps() {
+  //
+  // sump pump is off (protection) and water reposition pump is on (refill) while the water level is low
+  //
+  const bool lowWaterLevel = (_state == 0x02 || _state == 0x03);
+  if (_lowWaterLevel != lowWaterLevel) {
+    _lowWaterLevel = lowWaterLevel;
+    _statesChanged = true;
+    if (!lowWaterLevel)
+      // refilled: releases the pump
+      _repoBlocked = false;
+  }
+
+  if (!_relaysDebug) {
+    setRelay(RELAY_SUMP_PUMP_PIN, _sumpEnabled && !lowWaterLevel);
+    setRelay(RELAY_WATER_REPOSITION_PUMP_PIN, ENABLE_WATER_REPOSITION && _repoEnabled && lowWaterLevel && !_repoBlocked);
+  }
+
+  // [IMPORTANT] never runs the water reposition pump forever: the sensor may fail, or the container may be empty
+  if (_repoOn && millis() - _repoTime > WATER_REPOSITION_MAX_TIME) {
+    _repoBlocked = true;
     setRelay(RELAY_WATER_REPOSITION_PUMP_PIN, false);
-    if (_state == 0x02)
-        alarm();
-  #endif
-  
-  // update states (mqtt), if required 
-  // ("_lowWaterLevel" flag is expected to have value "!sumpOn")
-  if (_lowWaterLevel == sumpOn) {
-      _lowWaterLevel = !sumpOn;
-      updateStates();
-  }
-  
-  // MQTT loop
-  MQTT.loop();
-  
-  if ((millis() - _lastStatusUpdateTime) > MQTT_STATUS_UPDATE_TIME) {
-    // status update (with max timespan for 5 minutes)
-    updateStates();    
   }
 
-  // keeps wifi connected
-  connectWiFi();
-
-  delay(LOOP_TIME);
+  if (_repoBlocked || (_state == 0x02 && !_repoOn))
+    // nobody is refilling the tank!
+    alarm();
 }
 
+void setRelay(byte relayPin, bool state) {
+  //
+  // sets the relay states (on/off)
+  //
+  // parameters:
+  //     relayPin       relay pin number
+  //     state          true for turn on, false for turn off
+  //
+  bool* current = NULL;
+  switch (relayPin) {
+    case RELAY_LIGHT_PIN:
+      current = &_lightOn;
+      break;
+    case RELAY_SUMP_PUMP_PIN:
+      current = &_sumpOn;
+      break;
+    case RELAY_WATER_REPOSITION_PUMP_PIN:
+      current = &_repoOn;
+      if (state && !_repoOn)
+        _repoTime = millis();
+      break;
+  }
+  if (current != NULL) {
+    if (*current == state)
+      // current state: do nothing!
+      return;
+    *current = state;
+    _statesChanged = true;
+  }
 
+  // relays are active LOW
+  digitalWrite(relayPin, (state ? LOW : HIGH));
+}
 
 //--------------------------------------------------------------------------------------------------
 //
-// push buttons
+// push buttons & feeder
 //
 //--------------------------------------------------------------------------------------------------
 
-void onLightPushButton() {
-  //
-  // lightening button handler: invertd light state
-  //
-  
-  // inverts light state (on/off)
-  setRelay(RELAY_LIGHT_PIN, !_lightOn);    
-  updateStates();
-  
+// interruptions: just take a note, "handleButtons" does the job
+IRAM_ATTR void onLightPushButton() {
+  _lightButtonPressed = true;
 }
 
-void onFeedPushButton() {
+IRAM_ATTR void onFeedPushButton() {
+  _feedButtonPressed = true;
+}
+
+void handleButtons() {
   //
-  // feeding button handler: feed!
+  // executes the push buttons actions (ignores the button bounces)
   //
-  
-  // simulates a push button press (pulsed)
+  static unsigned long lastLightTime = 0;
+  static unsigned long lastFeedTime = 0;
+
+  if (_lightButtonPressed) {
+    _lightButtonPressed = false;
+    if (millis() - lastLightTime > BUTTON_SINGLE_PUSH_TIME)
+      // inverts light state (on/off)
+      setRelay(RELAY_LIGHT_PIN, !_lightOn);
+    lastLightTime = millis();
+  }
+
+  if (_feedButtonPressed) {
+    _feedButtonPressed = false;
+    if (millis() - lastFeedTime > BUTTON_SINGLE_PUSH_TIME)
+      feed();
+    lastFeedTime = millis();
+  }
+}
+
+void feed() {
+  //
+  // feeds the fishes: simulates a push button press (pulsed) - see "updateFeeder"
+  //
+  if (_feeding)
+    return;
+  _feeding = true;
+  _feedTime = millis();
   setRelay(RELAY_FEEDER_PIN, true);
-  delay(BUTTON_SINGLE_PUSH_TIME);
-  setRelay(RELAY_FEEDER_PIN, false);    
+  playTune(0);
+}
 
-  updateStates();
-  playTune(0);  
+void updateFeeder() {
+  if (_feeding && millis() - _feedTime >= BUTTON_SINGLE_PUSH_TIME) {
+    _feeding = false;
+    setRelay(RELAY_FEEDER_PIN, false);
+  }
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -825,9 +862,13 @@ void onMessage(char* topic, byte* payload, unsigned int length) {
   //
   // On MQTT message
   //
-  char msg[length + 1];
+  (void)topic;
+  char msg[32];
+  if (length >= sizeof(msg))
+    // there is no such long command
+    return;
   memcpy(msg, payload, length);
-  msg[length] = '\0';  // NULL;
+  msg[length] = '\0';
 
   #if (DEBUG_MODE == true)
     Serial.print(F(" - mqtt command: ["));
@@ -835,335 +876,146 @@ void onMessage(char* topic, byte* payload, unsigned int length) {
     Serial.println(F("]"));
   #endif
 
+  // reports the states after any command
+  _statesChanged = true;
+
   // decode Home Assistant command (MQTT)
   if (strcmp(msg, MQTT_COMMAND_FEED) == 0) {
-    // feed the fishes
-    onFeedPushButton();
+    feed();
 
   } else if (strcmp(msg, MQTT_COMMAND_LIGHT_ON) == 0) {
-    // turn on the light (relay #2)
     setRelay(RELAY_LIGHT_PIN, true);
-    updateStates();
 
   } else if (strcmp(msg, MQTT_COMMAND_LIGHT_OFF) == 0) {
-    // turn off the light (relay #2)
     setRelay(RELAY_LIGHT_PIN, false);
-    updateStates();
 
   } else if (strcmp(msg, MQTT_COMMAND_SUMP_PUMP_ON) == 0) {
-    // enables sump pump
     _sumpEnabled = true;
     saveConfig();
-    updateStates();
 
   } else if (strcmp(msg, MQTT_COMMAND_SUMP_PUMP_OFF) == 0) {
-    // disables sump pump
     _sumpEnabled = false;
     saveConfig();
-    updateStates();
 
   } else if (strcmp(msg, MQTT_COMMAND_REPO_PUMP_ON) == 0) {
-    // enables repo pump
     _repoEnabled = true;
+    // also releases a blocked pump
+    _repoBlocked = false;
     saveConfig();
-    updateStates();
 
   } else if (strcmp(msg, MQTT_COMMAND_REPO_PUMP_OFF) == 0) {
-    // disables repo pump
     _repoEnabled = false;
     saveConfig();
-    updateStates();
 
-  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_BEEP) == 0) {
-    // plays a "beep" sound
-    beep(3, 100);
-  
-  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY) == 0) {
-    // plays random tune
-    int song = random(0, 6);
-    playTune(song);
+  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_LOW_LEVEL_ALARM_ON) == 0) {
+    _alarmEnabled = true;
+    saveConfig();
 
-  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY_NOTICE) == 0) {
-    // plays random tune
-    int notice = random(1, 5);
-    playTune(notice);
-
-  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY_STAR_WARS) == 0) {
-    // playd the star wars theme
-    playTune(0);
-
-  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY_DARTH_VADER) == 0) {
-    // playd the darth vader theme
-    playTune(1);
-
-  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY_TETRIS) == 0) {
-    // plays the tetris theme
-    playTune(2);
-
-  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY_MARIO) == 0) {
-    // plays the super mario bros theme
-    playTune(3);
-
-  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY_GOT) == 0) {
-    // plays the super mario bros theme
-    playTune(4);
-
-  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY_GODFATHER) == 0) {
-    // plays the super mario bros theme
-    playTune(5);    
-
-  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY_NOKIA) == 0) {
-    // plays the super mario bros theme
-    playTune(6);
-
-  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_REFRESH) == 0) {
-    // updated mqtt states (debug)
-    updateStates();
+  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_LOW_LEVEL_ALARM_OFF) == 0) {
+    _alarmEnabled = false;
+    saveConfig();
 
   } else if (strcmp(msg, MQTT_COMMAND_DEBUG_SENSOR_ON) == 0) {
-    // enables water level sensor
+    // enables water level sensor (and goes back from debug mode)
     _sensorEnabled = true;
-    updateStates();
+    _relaysDebug = false;
 
   } else if (strcmp(msg, MQTT_COMMAND_DEBUG_SENSOR_OFF) == 0) {
     // disables water level sensor
     _sensorEnabled = false;
-    updateStates();
 
-  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_RELAYS_ON) == 0) {
-    // turns on all relays (debug), and set sensor off (keeps relays on)
-    _sensorEnabled = false;
-    for(unsigned int i = 0; i < RELAY_SIZE; i++)     
-      setRelay(RELAY_PINS[i], true);
-    updateStates();
+  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_RELAYS_ON) == 0 || strcmp(msg, MQTT_COMMAND_DEBUG_RELAYS_OFF) == 0) {
+    // turns on/off all relays (debug): pumps automation is suspended until "sensor on"
+    _relaysDebug = true;
+    for (unsigned int i = 0; i < RELAY_SIZE; i++)
+      setRelay(RELAY_PINS[i], strcmp(msg, MQTT_COMMAND_DEBUG_RELAYS_ON) == 0);
 
-  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_RELAYS_OFF) == 0) {
-    // turs off all relays (debug), and set sensor off (keeps relays off)
-    _sensorEnabled = false;
-    for(unsigned int i = 0; i < RELAY_SIZE; i++)     
-      setRelay(RELAY_PINS[i], false);  
-    updateStates();
-
-  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_LOW_LEVEL_ALARM_ON) == 0) {
-    // enables low water level alarm
-    _alarmEnabled = true;
-    saveConfig();
-    updateStates();
-
-  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_LOW_LEVEL_ALARM_OFF) == 0) {
-    // disables low water level alarm
-    _alarmEnabled = false;
-    saveConfig();
-    updateStates();       
-  
   } else if (strcmp(msg, MQTT_COMMAND_DEBUG_EMERGENCY_ALARM_ON) == 0) {
     // play loud sound (non stop)
-    digitalWrite(BUZZER_PIN, HIGH);   
+    stopTune();
+    _beepSteps = 0;
+    digitalWrite(BUZZER_PIN, HIGH);
 
   } else if (strcmp(msg, MQTT_COMMAND_DEBUG_EMERGENCY_ALARM_OFF) == 0) {
     // turn buzzer off
-    digitalWrite(BUZZER_PIN, LOW);    
+    stopTune();
+    _beepSteps = 0;
+
+  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_BEEP) == 0) {
+    beep(3, 100);
+
+  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY) == 0) {
+    // plays random tune
+    playTune(random(0, 7));
+
+  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY_NOTICE) == 0) {
+    // plays random tune (short list)
+    playTune(random(1, 5));
+
+  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY_STAR_WARS) == 0) {
+    playTune(0);
+
+  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY_DARTH_VADER) == 0) {
+    playTune(1);
+
+  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY_TETRIS) == 0) {
+    playTune(2);
+
+  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY_MARIO) == 0) {
+    playTune(3);
+
+  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY_GOT) == 0) {
+    playTune(4);
+
+  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY_GODFATHER) == 0) {
+    playTune(5);
+
+  } else if (strcmp(msg, MQTT_COMMAND_DEBUG_PLAY_NOKIA) == 0) {
+    playTune(6);
   }
+  // remark: "refresh" just needs to publish the states
 }
 
 
-void updateStates() {
+void publishStates() {
   //
   // MQTT publish states update
   //
-  if (MQTT.connected()) {    
+  JsonDocument json;
+  json["light"] = toStr(_lightOn);
+  json["sump"] = toStr(_sumpOn);
+  json["repo"] = toStr(_repoOn);
+  json["sump_en"] = toStr(_sumpEnabled);
+  json["repo_en"] = toStr(_repoEnabled);
+  json["repo_fail"] = toStr(_repoBlocked);
+  json["alarm"] = toStr(_alarmEnabled);
+  json["sensor"] = toStr(_sensorEnabled);
+  json["water_low"] = toStr(_lowWaterLevel);
+  json["rssi"] = WiFi.RSSI();
+  json["ip"] = WiFi.localIP().toString();
+  json["mac"] = WiFi.macAddress();
+  json["st"] = _state;
 
-    StaticJsonDocument<300> json;
-    json["light"] = toStr(_lightOn);
-    json["sump"] = toStr(_sumpOn);
-    json["repo"] = toStr(_repoOn);
-    json["sump_en"] = toStr(_sumpEnabled);
-    json["repo_en"] = toStr(_repoEnabled);
-    json["alarm"] = toStr(_alarmEnabled);
-    json["sensor"] = toStr(_sensorEnabled);
-    json["water_low"] = toStr(_lowWaterLevel);
-    json["rssi"] = WiFi.RSSI();
-    json["ip"] = WiFi.localIP().toString();    
-    json["mac"] = getMacAddress();
-    #if (KEEP_SILENCE_TIME == true)
-      timeClient.update();  
-      json["time"] = timeClient.getFormattedTime();
-    #endif
-    json["st"] = _state;
-    
-    //unsigned int n = measureJson(json) + 1;
-    char message[300];
-    serializeJson(json, message);
-
-    #if (DEBUG_MODE == true)
-        Serial.print(F("mqtt update: "));
-        Serial.println(message);
-    #endif
-    yield();
-
-    MQTT.publish(MQTT_STATUS_TOPIC, message);
-    yield();
-
-    _lastStatusUpdateTime = millis();
-  }
-  
-}
-
-void connectMQTT() {
-  //
-  // Connects to MQTT broker
-  //
-  while (!MQTT.connected()) {
-    #if (DEBUG_MODE == true)
-        Serial.print(F("connecting to MQTT broker: "));
-        Serial.println(MQTT_BROKER_ADDRESS);
-    #endif
-
-    // retry until connection
-    connectWiFi();
-
-    if (MQTT.connect(MQTT_DEVICE_ID, MQTT_USERNAME, MQTT_PASSWORD)) {
-      #if (DEBUG_MODE == true)
-            Serial.println(F("MQTT broker connected!"));
-      #endif
-      // subscribe to command topic on connection
-      MQTT.subscribe(MQTT_COMMAND_TOPIC);
-      delay(50);
-      MQTT.publish(MQTT_AVAILABILITY_TOPIC, "online");
-      delay(50);
-      updateStates();
-      delay(50);
-    } else {
-      #if (DEBUG_MODE == true)
-            Serial.println(F("Fail connecting to MQTT broker (retry in 2 secs)."));
-      #endif
-      beep(3, 100);
-      delay(2000);
-    }
-  }
-}
-
-
-void connectWiFi() {
-  //
-  // connects to WiFi
-  //
-  if (WiFi.status() == WL_CONNECTED)
-    return;
-
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-
-  // retry until connection
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
-    beep(2, 100);
-    #if (DEBUG_MODE == true)
-        Serial.print(F("."));
-    #endif
-  }
+  char message[400];
+  serializeJson(json, message);
 
   #if (DEBUG_MODE == true)
-    Serial.println();
-    Serial.print(F("WiFi connected: "));
-    Serial.println(WIFI_SSID);
-
-    Serial.print(F(" - IP address: "));
-    Serial.println(WiFi.localIP());
-
-    Serial.print(F(" - MAC: "));
-    Serial.println(getMacAddress());
-    
-    Serial.print(F(" - RSSI [db]: "));
-    Serial.println(WiFi.RSSI());    
+    Serial.print(F("mqtt update: "));
+    Serial.println(message);
   #endif
 
-  #if (KEEP_SILENCE_TIME == true)
-    timeClient.begin();
-    // Set offset time in seconds to adjust for your timezone, 
-    // for example: GMT+1 = 3600, GMT+8 = 28800, GMT-1 = -3600, GMT 0 = 0
-    timeClient.setTimeOffset(TIME_ZONE_GMT_SHIFT * 3600);
-  #endif
+  _statesChanged = false;
+  _lastStatusUpdateTime = millis();
+  MQTT.publish(MQTT_STATUS_TOPIC, message);
 }
 
 //--------------------------------------------------------------------------------------------------
-
-void setRelay(const unsigned int& relayPin, bool state) {
-  //
-  // sets the relay states (on/off)
-  //
-  // parameters:
-  //     relayPin       relay pin number
-  //     state          true for turn on, false for turn off
-  //
-  delay(50);
-
-  // handles relays with special behaviour
-  switch (relayPin) {
-    //
-    // lights relay
-    //
-    case RELAY_LIGHT_PIN:      
-      if (_lightOn == state)
-        // current state: do nothing!
-        return;
-        // set state
-      _lightOn = state;
-      break;
-    //
-    // sump pump relay
-    //
-    case RELAY_SUMP_PUMP_PIN:      
-      if (!_sumpEnabled)
-        // turns off sump pump, if disabled      
-        state = false;      
-      if (_sumpOn == state)
-        // current state: do nothing!
-        return;
-      // set state
-      _sumpOn = state;
-      break;
-    //
-    // water reposition pump relay
-    //
-    case RELAY_WATER_REPOSITION_PUMP_PIN:
-      if (!_repoEnabled) {
-        // turns off sump pump, if disabled      
-        state = false;
-      }      
-      if (_repoOn == state)
-        // current state: do nothing!
-        return;
-      // set state
-      _repoOn = state;
-      break;
-  }
-
-  // relays are active LOW
-  digitalWrite(relayPin, (state ? LOW : HIGH));
-  yield();
-}
-
-
-void setState(const byte& state) {
-  //
-  // set water level finite machine state 
-  //
-  if (!_sensorEnabled){
-    // state disabled
-    _state = 0x00;
-    return;
-  }
-  if (_state == state)
-    // nothing to do
-    return;
-  _state = state;
-  _counter = 0;
-  updateStates();
-}
-
+//
+// buzzer (nothing here waits: "updateBuzzer" is called on every main loop)
+//
 //--------------------------------------------------------------------------------------------------
 
-void beep(const uint8_t& n = 1, const unsigned long& time = BUZZER_POWER_ON_TIME) {
+void beep(uint8_t n, unsigned long time) {
   //
   // plays a beep sound
   //
@@ -1174,75 +1026,188 @@ void beep(const uint8_t& n = 1, const unsigned long& time = BUZZER_POWER_ON_TIME
   if (isSilent())
     return;
 
-  for (uint8_t i = 0; i < n; i++) {
-    digitalWrite(BUZZER_PIN, HIGH);
-    delay(time);
-    digitalWrite(BUZZER_PIN, LOW);
-    if (n > 1) {
-      delay(time);
+  stopTune();
+  _beepTime = time;
+  // each beep has two steps: on / off
+  _beepSteps = n * 2;
+  _buzzerNextTime = millis();
+}
+
+void playTune(unsigned int song) {
+  //
+  // plays a tune by its index: see "melodies"
+  //
+  if (isSilent())
+    return;
+
+  #if (PLAY_TUNES == true)
+    if (song >= NUMBER_OF_TUNES)
+      return;
+    stopTune();
+    _beepSteps = 0;
+    _tune = song;
+    _tuneNote = 0;
+    _buzzerNextTime = millis();
+  #else
+    (void)song;
+    beep(4, 200);
+  #endif
+}
+
+void stopTune() {
+  #if (PLAY_TUNES == true)
+    _tune = -1;
+    noTone(BUZZER_PIN);
+  #endif
+  digitalWrite(BUZZER_PIN, LOW);
+}
+
+void updateBuzzer() {
+  //
+  // executes the next step of current beep / tune
+  //
+  if ((long)(millis() - _buzzerNextTime) < 0)
+    // current step is not over
+    return;
+
+  if (_beepSteps > 0) {
+    _beepSteps--;
+    digitalWrite(BUZZER_PIN, (_beepSteps % 2 == 1 ? HIGH : LOW));
+    _buzzerNextTime = millis() + _beepTime;
+    return;
+  }
+
+  #if (PLAY_TUNES == true)
+    if (_tune < 0)
+      return;
+    const Melody& melody = MELODIES[_tune];
+    if (_tuneNote >= melody.size) {
+      stopTune();
+      return;
     }
+    const int note = (int16_t)pgm_read_word(&melody.notes[_tuneNote]);
+    const int divider = (int16_t)pgm_read_word(&melody.notes[_tuneNote + 1]);
+    _tuneNote += 2;
+
+    // duration of a whole note (in ms) divided by the note type: negative values are dotted notes (+50%)
+    unsigned long duration = (60000UL * 4) / melody.tempo / abs(divider);
+    if (divider < 0)
+      duration += duration / 2;
+    // we only play the note for 90% of the duration, leaving 10% as a pause
+    if (note == REST)
+      noTone(BUZZER_PIN);
+    else
+      tone(BUZZER_PIN, note, duration * 9 / 10);
+    _buzzerNextTime = millis() + duration;
+  #endif
+}
+
+//--------------------------------------------------------------------------------------------------
+//
+// network
+//
+//--------------------------------------------------------------------------------------------------
+
+void handleNetwork() {
+  //
+  // keeps Wi-fi and MQTT connections alive.
+  //
+  // It never waits for the network: buttons and pumps protection should keep working without internet!
+  // (Wi-fi reconnection is automatic: see "setup")
+  //
+  if (WiFi.status() != WL_CONNECTED) {
+    if (millis() - _lastWifiWarningTime > MQTT_RETRY_TIME) {
+      _lastWifiWarningTime = millis();
+      beep(2, 100);
+    }
+    return;
+  }
+
+  if (!MQTT.connected()) {
+    if (_repoOn)
+      // a connection attempt may take some seconds: not while the water is running
+      return;
+    if (_lastConnectionTime != 0 && millis() - _lastConnectionTime < MQTT_RETRY_TIME)
+      return;
+    _lastConnectionTime = millis();
+    connectMQTT();
+    return;
+  }
+
+  MQTT.loop();
+
+  // sends MQTT "availability" message
+  if (millis() - _lastAvailabilityTime > MQTT_AVAILABILITY_TIME) {
+    MQTT.publish(MQTT_AVAILABILITY_TOPIC, "online", true);
+    _lastAvailabilityTime = millis();
+  }
+
+  // status update: on changes or at each 5 minutes
+  if (_statesChanged || millis() - _lastStatusUpdateTime > MQTT_STATUS_UPDATE_TIME)
+    publishStates();
+}
+
+void connectMQTT() {
+  //
+  // Connects to MQTT broker (just one attempt)
+  //
+  #if (DEBUG_MODE == true)
+    Serial.print(F("connecting to MQTT broker: "));
+    Serial.println(MQTT_BROKER_ADDRESS);
+  #endif
+
+  // the broker itself sends the "offline" message if this device disappears (last will)
+  if (MQTT.connect(MQTT_DEVICE_ID, MQTT_USERNAME, MQTT_PASSWORD, MQTT_AVAILABILITY_TOPIC, 0, true, "offline")) {
+    #if (DEBUG_MODE == true)
+      Serial.println(F("MQTT broker connected!"));
+    #endif
+    MQTT.subscribe(MQTT_COMMAND_TOPIC);
+    MQTT.publish(MQTT_AVAILABILITY_TOPIC, "online", true);
+    _lastAvailabilityTime = millis();
+    _statesChanged = true;
+  } else {
+    #if (DEBUG_MODE == true)
+      Serial.print(F("Fail connecting to MQTT broker: "));
+      Serial.println(MQTT.state());
+    #endif
+    beep(3, 100);
   }
 }
+
+const char* toStr(bool value) {
+  //
+  // Encodes a boolean value as "on"/"off" string
+  //
+  return (value ? "on" : "off");
+}
+
+//--------------------------------------------------------------------------------------------------
 
 void alarm() {
   //
   // alarm sound (i.e. low water level alarm)
   //
-  if (_alarmEnabled && (millis() - _lastLowWaterLevelWarningTime) > 5000) {
+  if (_alarmEnabled && millis() - _lastLowWaterLevelWarningTime > 5000) {
     _lastLowWaterLevelWarningTime = millis();
-    beep(5, 100);      
+    beep(5, 100);
   }
 }
 
-void playTune(unsigned int song = 0) {
+bool isSilent() {
   //
-  // Plays the Dart Vader theme (Imperial March) on buzzer
+  // Returns true if "silent mode" is on (plays no sound at night / dawn!)
   //
-  if (isSilent())
-    return;
-
-  #if (PLAY_TUNES == false)
-    // simple beep
-    beep(200, 4);
-    delay(1000);
+  #if (KEEP_SILENCE_TIME == true)
+    const time_t now = time(nullptr);
+    if (now < 1600000000)
+      // time server did not answer yet
+      return false;
+    const int hour = localtime(&now)->tm_hour;
+    if (SILENCE_HOUR_START <= SILENCE_HOUR_END)
+      return hour >= SILENCE_HOUR_START && hour < SILENCE_HOUR_END;
+    return hour >= SILENCE_HOUR_START || hour < SILENCE_HOUR_END;
   #else
-    //
-    // plays some music!
-    //  
-    
-    // sizeof gives the number of bytes, each int value is composed of two bytes (16 bits)
-    // there are two values per note (pitch and duration), so for each note there are four bytes
-
-    // this calculates the duration of a whole note in ms
-    const int wholenote = (60000 * 4) / tempo[song];
-    int divider = 0, noteDuration = 0;
-       
-    // iterate over the notes of the melody.
-    // Remember, the array is twice the number of notes (notes + durations)
-    for (int currentNote = 0; currentNote < notes[song] * 2; currentNote = currentNote + 2) {
-      
-      divider = pmelodies[song][currentNote + 1];
-
-      if (divider > 0) {
-        // regular note, just proceed
-        noteDuration = (wholenote) / divider;
-      } else if (divider < 0) {
-        // dotted notes are represented with negative durations!!
-        noteDuration = (wholenote) / abs(divider);
-        noteDuration *= 1.5;  // increases the duration in half for dotted notes
-      }
-
-      // we only play the note for 90% of the duration, leaving 10% as a pause
-      digitalWrite(BUZZER_PIN, HIGH);
-      tone(buzzer, pmelodies[song][currentNote], noteDuration * 0.9);
-            
-      // Wait for the specief duration before playing the next note.
-      delay(noteDuration);
-
-      // stop the waveform generation before the next note.
-      noTone(buzzer);
-      digitalWrite(BUZZER_PIN, LOW);
-    }
+    return false;
   #endif
 }
 
@@ -1252,21 +1217,14 @@ void loadConfig() {
   //
   // loads configurations from EEPROM
   //
-  byte crc = EEPROM.read(0);  
-  // "crc": expected 101
-  if (crc == EEPROM_CRC) {
+  if (EEPROM.read(0) == EEPROM_CRC) {
     byte states = EEPROM.read(1);
     _sumpEnabled = (bitRead(states, 0) == 1);
     _repoEnabled = (bitRead(states, 1) == 1);
     _alarmEnabled = (bitRead(states, 2) == 1);
-  } else {
-    // previous data not found: set default values
-    _sumpEnabled = true;
-    _repoEnabled = true;
-    _alarmEnabled = true;
+  } else
+    // previous data not found: saves default values
     saveConfig();
-    delay(50);
-  }
 
   #if (DEBUG_MODE == true)
     Serial.println(F(" - configuration loaded: "));
@@ -1284,166 +1242,74 @@ void saveConfig() {
   // saves configurations to EEPROM
   //
   byte states = 0x00;  
-  if (_sumpEnabled)
-    bitSet(states, 0);  
-  if (_repoEnabled)
-    bitSet(states, 1);
-  if (_alarmEnabled)
-    bitSet(states, 2);
+  bitWrite(states, 0, _sumpEnabled);
+  bitWrite(states, 1, _repoEnabled);
+  bitWrite(states, 2, _alarmEnabled);
 
-  byte crc = EEPROM.read(0);
-  byte previous = EEPROM.read(1);
-  if (crc != EEPROM_CRC || previous != states) {
-    EEPROM.write(0, EEPROM_CRC);
-    EEPROM.write(1, states);
-    EEPROM.commit();
-
-    #if (DEBUG_MODE == true)
-      Serial.print(F(" - configuration saved: "));
-      Serial.println(states, BIN);
-    #endif
-  }
+  // remark: "commit" does nothing if there are no changes
+  EEPROM.write(0, EEPROM_CRC);
+  EEPROM.write(1, states);
+  EEPROM.commit();
 }
 
 //--------------------------------------------------------------------------------------------------
 
 void wiringTest() {
   //
-  // Testing routine
+  // Testing routine (serial monitor)
   //
-  #if (TESTING_MODE == true)
+  #if (WIRING_TEST_MODE == true)
+    static bool showMenu = true;
+    static bool showLevel = false;
+    static unsigned long lastTime = 0;
 
-    bool testing = true;
-    while (testing) {
+    // buttons, feeder and buzzer keep working
+    handleButtons();
+    updateFeeder();
+    updateBuzzer();
+
+    if (showMenu) {
+      showMenu = false;
       Serial.println(F("TESTING MODE"));
-      Serial.println(F("1) Water Level Sensor"));
+      Serial.println(F("1) Water Level Sensor (on/off)"));
       Serial.println(F("2) Relay 1 - Feeder"));
-      Serial.println(F("3) Relay 2 - Light"));
-      Serial.println(F("4) Relay 3 - Sump Pump"));
-      Serial.println(F("5) Relay 4 - Water Repo Pump"));
+      Serial.println(F("3) Relay 2 - Light (on/off)"));
+      Serial.println(F("4) Relay 3 - Sump Pump (on/off)"));
+      Serial.println(F("5) Relay 4 - Water Repo Pump (on/off)"));
       Serial.println(F("6) Buzzer"));
-      Serial.println(F("7) Exit"));
-      Serial.println(F("Select one option [1-7]:"));
-      Serial.println();
-      while (Serial.available() < 2) {
-        delay(300);        
-      }
-
-      // can be 0 if read error
-      int input = Serial.parseInt();
-
-      Serial.print(F("option: "));
-      Serial.println(input);
-
-      switch (input) {
-        case 1:
-          // water level sensor testing
-          while (Serial.available() > 0) {
-            Serial.read();
-          }
-          while (Serial.available() == 0) {
-            if (digitalRead(WATER_LOW_LEVEL_SENSOR_PIN))
-              Serial.println(F("Water Level: ok"));
-            else
-              Serial.println(F("Water Level: LOW"));
-            Serial.println(F("press any key to exit..."));
-            delay(1000);            
-          }
-          Serial.read();
-          break;
-
-        case 2:
-          // relay 1 testing
-          onFeedPushButton();
-          break;
-
-        case 3:
-          // relay 2 testing
-          onLightPushButton();
-          break;
-
-        case 4:
-          // relay 3 testing
-          _sumpEnabled = true;
-          setRelay(RELAY_SUMP_PUMP_PIN, true);
-          delay(1000);
-          setRelay(RELAY_SUMP_PUMP_PIN, false);
-          delay(1000);
-          break;
-        case 5:
-          // relay 4 testing
-          _repoEnabled = true;
-          setRelay(RELAY_WATER_REPOSITION_PUMP_PIN, true);
-          delay(1000);
-          setRelay(RELAY_WATER_REPOSITION_PUMP_PIN, false);
-          delay(1000);
-          break;
-        case 6:
-          // buzzer
-          beep(100, 5);
-          break;
-        case 7:
-          // Exit
-          testing = false;
-          return;
-        default:
-          Serial.println(F("Invalid option: [1-7]."));
-          break;
-      }
-     
+      Serial.println(F("Select one option [1-6]:"));
     }
+
+    if (showLevel && millis() - lastTime > 1000) {
+      lastTime = millis();
+      Serial.print(F("Water Level: "));
+      Serial.println(analogRead(WATER_LOW_LEVEL_SENSOR_PIN) < 512 ? F("LOW") : F("ok"));
+    }
+
+    switch (Serial.read()) {
+      case '1':
+        showLevel = !showLevel;
+        break;
+      case '2':
+        feed();
+        break;
+      case '3':
+        setRelay(RELAY_LIGHT_PIN, !_lightOn);
+        break;
+      case '4':
+        setRelay(RELAY_SUMP_PUMP_PIN, !_sumpOn);
+        break;
+      case '5':
+        setRelay(RELAY_WATER_REPOSITION_PUMP_PIN, !_repoOn);
+        break;
+      case '6':
+        beep(5, 100);
+        break;
+      case '\n':
+      case '\r':
+      case -1:
+        return;
+    }
+    showMenu = true;
   #endif
-}
-
-//--------------------------------------------------------------------------------------------------
-
-
-const int getCurrentHour() {
-  //
-  // Gets current hour of the day
-  //  
-  #if (KEEP_SILENCE_TIME == true)
-    if (WiFi.status() == WL_CONNECTED) {
-      timeClient.update();  
-      _currentHour = timeClient.getHours();
-    }    
-  #endif
-  return _currentHour;
-}
-
-
-const bool isSilent() {
-  //
-  // Returns true if "silent mode" is on 
-  // (plays no sound at down!)
-  //
-  #if (KEEP_SILENCE_TIME == true)
-    const int hour = getCurrentHour();
-    return hour > SILENCE_HOUR_START || hour < SILENCE_HOUR_END;  
-  #else
-    return false;
-  #endif
-}
-
-
-String getMacAddress() {
-  //
-  // Gets current MAC address
-  //
-  byte mac[6];
-  WiFi.macAddress(mac);
-  
-  String address = String(mac[5], HEX);
-  for (int i = 4; i > 0; i--) 
-    address += String(":") + String(mac[i], HEX);
-  
-  return address;  
-}
-
-
-String toStr(const bool& value) {
-  //
-  // Returns a boolean value as string "on" / "off"
-  //
-  return String(value? F("on") : F("off"));
 }
