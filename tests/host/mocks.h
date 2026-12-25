@@ -45,7 +45,10 @@ inline float mockWaterTemperature = 27;
 inline float mockAirTemperature = 25;
 inline float mockHumidity = 60;
 inline int32_t mockPressure = 101300;
+inline bool mockClockFails = false;                // clock stops answering
 inline bool mockHasEthernet = true;
+inline int mockMaintain = 0;                       // result of the DHCP lease renewal
+inline int mockMaintainCalls = 0;
 inline bool mockHasBroker = true;
 inline int mockFeederPulses = 0;                   // feeder relay activations
 inline int mockConnections = 0;                    // MQTT connection attempts
@@ -168,7 +171,7 @@ class RTC_DS3231 {
     bool begin() { return mockHasClock; }
     bool lostPower() { return false; }
     void adjust(const DateTime& time) { mockClockBase = time.unixtime() - mockMillis / 1000; }
-    DateTime now() { return DateTime(uint32_t(mockClockBase + mockMillis / 1000)); }
+    DateTime now() { return mockClockFails ? DateTime(2000, 0, 0) : DateTime(uint32_t(mockClockBase + mockMillis / 1000)); }
 };
 
 //
@@ -215,7 +218,10 @@ struct MockEthernet {
   void init(int) {}
   EthernetHardwareStatus hardwareStatus() { return mockHasEthernet ? EthernetENC28J60 : EthernetNoHardware; }
   int begin(uint8_t*, unsigned long, unsigned long) { return 1; }
-  int maintain() { return 0; }
+  int maintain() {
+    mockMaintainCalls++;
+    return mockMaintain;
+  }
 };
 inline MockEthernet Ethernet;
 

@@ -36,7 +36,7 @@
    - version 2.1: safety and reliability
      - **[IMPORTANT] heater relay moved from pin 20 to pin 22**: see [upgrading](#upgrading-from-version-20)
      - non-blocking main loop: buttons, water levels and MQTT are always being checked (even during a PWC)
-     - [safety limits](#safety) for pumps and heater
+     - [safety limits](#safety) for pumps and heater (also after a power loss or with a frozen main loop)
      - ENC28J60 ethernet module really works (uses the "EthernetENC" library)
      - pH sensor readings (it was a fixed value)
      - new home assistant entities: water levels, alarm, weather forecast and pumps switches
@@ -239,11 +239,15 @@ These rules are always on, and neither the timers nor home assistant can overrid
 | sump without water                    | sump pump and heater are turned off                                                                               |
 | water temperature sensor is broken    | heater is turned off (after 3 invalid readings, ~15 s)                                                            |
 | water is too hot                      | heater is turned off and cooler is turned on                                                                      |
-| water level sensor is broken / flood  | "drain" and "water reposition" pumps have a maximum running time. Then the pump is blocked until "restart" (or until it is turned on by hand) |
+| water level sensor is broken / flood  | "drain" and "water reposition" pumps have a maximum running time. Then the pump is blocked until "restart" (or until it is turned on by hand), even after a power loss |
 | water container is empty              | same as above                                                                                                     |
+| main loop is frozen (e.g., ethernet module failure) | "drain" and "water reposition" pumps and the heater are turned off after 30 s by a timer interruption |
+| low water level (or broken sensor) before a PWC | PWC does not start: "pwc failed" alarm until "restart" |
 | clock, ethernet, MQTT or Wi-fi is off | everything else keeps working (without a clock the timers are suspended)                                          |
 
 **[IMPORTANT]** the default time limits do not know the size of your aquarium. Measure how long each pump needs and set WATER_REPOSITION_MAX_TIME, PWC_DRAIN_MAX_TIME, PWC_SUMP_MAX_TIME and PWC_REFILL_MAX_TIME just above it: e.g., a 300 L/h pump moves 25 L in 5 minutes. For the same reason, a water container that is not larger than what your floor can tolerate is always a good idea.
+
+**[IMPORTANT]** the time limit is counted for each run, not for the whole day. A sensor that keeps changing between "low" and "ok" (or a real leak) starts a new run each time, and the pump is never blocked. The size of the water container is what really limits the damage: keep it small.
 
 **remark**: the "water reposition" pump relay uses the pin 13, that is also the builtin led: the arduino bootloader blinks it for a moment at each power on / reset, before the sketch starts. If that is a problem, move it to any free pin (RELAY_WATER_REPOSITION_PUMP_PIN).
 
@@ -352,6 +356,8 @@ Most of the flags work with their default values. Before uploading the sketch, c
 | NETWORK_DHCP_TIMEOUT                 | 5000               | maximum time waiting for an ip address (in miliseconds)                                                                                   |
 | NETWORK_CONNECT_TIMEOUT              | 2000               | maximum time waiting for the MQTT broker (in miliseconds)                                                                                 |
 | BUTTON_DEBOUNCE_TIME                 | 50                 | push buttons debounce (in miliseconds)                                                                                                    |
+| LOOP_FROZEN_TIME                     | 30000              | pumps and heater are turned off if the main loop freezes for this long (in miliseconds, maximum: 65000) - see [safety](#safety)           |
+| CLOCK_MAX_FAILURES                   | 10                 | consecutive clock reading failures (one each second) to suspend the timers                                                                |
 | DEBUG_MODE                           | false              | enable/disables serial debugging messages                                                                                                 |
 | DEBUG_LCD_ROUTINE                    | false              | runs testing routine for LCD display (shows a test message)                                                                               |
 | DEBUG_RTC_ROUTINE                    | false              | runs testing routine for RTC (shows current time)                                                                                         |
@@ -425,7 +431,7 @@ The solution will be discoverable as MQTT device with:
 - **aquarioino/cmd**: pushes commands to solution (up to 63 characters, not case sensitive)
   - "off": turn off the solution ("restart" to go back)
   - "restart": back to normal operation (also acknowledges failures and releases blocked pumps)
-  - "pwc": starts the water partial change (PWC) routine
+  - "pwc": starts the water partial change (PWC) routine (refused if a water level is low or a pump is blocked)
   - "manual": enter the "manual cleaning" state ("restart" to go back)
   - "feed": feeds the fishes
   - "turn on/off: [relay name]": turn on/off relay by name

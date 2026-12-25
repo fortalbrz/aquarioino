@@ -63,7 +63,9 @@ static void reboot() {
   // resets RAM contents (just what matters), but not the EEPROM
   clearOverrides();
   for (byte i = 0; i < RELAY_SIZE; i++)
-    _relayOn[i] = false;
+    _relayOn[i] = _pumpBlocked[i] = false;
+  _mode = MODE_RUNNING;
+  _pwcFailed = false;
   _drainLevel = {DRAIN_WATER_LOW_LEVEL_SENSOR_PIN, false, false, 0};
   _sumpLevel = {SUMP_WATER_LOW_LEVEL_SENSOR_PIN, false, false, 0};
   _waterTemperature = measure();
@@ -91,6 +93,8 @@ static void begin(const char* name) {
     pin = HIGH;
   memset(mockEeprom, 0xFF, sizeof(mockEeprom));
   mockHasClock = mockHasEthernet = mockHasBroker = true;
+  mockClockFails = false;
+  mockMaintain = 0;
   mockWaterTemperature = 27;
   mockAnalog = 468;                                // pH 8.2
   mockPressure = 101300;
@@ -334,6 +338,134 @@ static void testPwc() {
   CHECK(!on(RELAY_SUMP_PUMP_PIN));
 }
 
+static void testManualDrain() {
+  begin("manual drain does not start again after the refill");
+  water.enabled = true;
+  water.emptyContainer = true;
+  chkDrainSwitch.command(true, &chkDrainSwitch);
+  run(600);
+  CHECK(!on(RELAY_DRAIN_PUMP_PIN) && water.tank < 71);
+  water.tank = 100;
+  run(120);
+  CHECK(!on(RELAY_DRAIN_PUMP_PIN) && water.tank > 99);
+}
+
+static void testPwcRefused() {
+  begin("PWC does not start with a low level (or a broken sensor)");
+  mockPins[DRAIN_WATER_LOW_LEVEL_SENSOR_PIN] = mockPins[SUMP_WATER_LOW_LEVEL_SENSOR_PIN] = LOW;
+  run(WATER_REPOSITION_MAX_TIME / 1000 + 10);
+  CHECK(!on(RELAY_WATER_REPOSITION_PUMP_PIN) && _pumpBlocked[RELAY_REPOSITION]);
+  command("pwc");
+  run(5);
+  CHECK(_mode == MODE_RUNNING && !on(RELAY_WATER_REPOSITION_PUMP_PIN) && _pumpBlocked[RELAY_REPOSITION]);
+  CHECK(sensorAlarm.state == "pwc failed");
+  mockPins[DRAIN_WATER_LOW_LEVEL_SENSOR_PIN] = mockPins[SUMP_WATER_LOW_LEVEL_SENSOR_PIN] = HIGH;
+  run(25);
+  command("pwc");
+  CHECK(_mode == MODE_RUNNING);                    // failure must be acknowledged before
+  command("restart");
+  command("pwc");
+  run(1);
+  CHECK(_mode == MODE_PWC && on(RELAY_DRAIN_PUMP_PIN));
+
+  begin("PWC fails if the sump pump is broken and the aquarium is still low");
+  mockPins[DRAIN_WATER_LOW_LEVEL_SENSOR_PIN] = HIGH;
+  command("pwc");
+  mockPins[DRAIN_WATER_LOW_LEVEL_SENSOR_PIN] = LOW;
+  run(PWC_SUMP_MAX_TIME / 1000 + 10);
+  CHECK(_mode == MODE_RUNNING && sensorAlarm.state == "pwc failed");
+}
+
+static void testBlockSurvivesPowerLoss() {
+  begin("a blocked pump keeps blocked after a power loss");
+  water.enabled = true;
+  water.sumpSensorBroken = true;
+  run(WATER_REPOSITION_MAX_TIME / 1000 + 60);
+  const double refilled = water.refilled;
+  reboot();
+  run(60);
+  CHECK(!on(RELAY_WATER_REPOSITION_PUMP_PIN) && water.refilled == refilled && sensorAlarm.state == "pump timeout");
+  command("restart");
+  run(2);
+  CHECK(on(RELAY_WATER_REPOSITION_PUMP_PIN));
+  reboot();
+  run(5);
+  CHECK(on(RELAY_WATER_REPOSITION_PUMP_PIN));      // released before the power loss
+}
+
+static void testFrozenLoop() {
+  begin("frozen main loop: pumps and heater are turned off by the timer interruption");
+  water.enabled = true;
+  water.sump = 0;
+  run(5);
+  CHECK(on(RELAY_WATER_REPOSITION_PUMP_PIN));
+  for (long i = 0; i < 29000; i++)
+    checkHeartbeat();
+  CHECK(on(RELAY_WATER_REPOSITION_PUMP_PIN));      // it may be just a slow connection
+  for (long i = 0; i < 3000; i++)
+    checkHeartbeat();
+  CHECK(!on(RELAY_WATER_REPOSITION_PUMP_PIN) && !on(RELAY_HEATER_PIN));
+  run(10);
+  CHECK(!on(RELAY_WATER_REPOSITION_PUMP_PIN) && sensorAlarm.state == "pump timeout");
+  command("restart");
+  run(2);
+  CHECK(on(RELAY_WATER_REPOSITION_PUMP_PIN));
+
+  begin("heater goes back when a frozen main loop recovers");
+  for (long i = 0; i < 32000; i++)
+    checkHeartbeat();
+  CHECK(!on(RELAY_HEATER_PIN) && on(RELAY_SUMP_PUMP_PIN));
+  run(1);
+  CHECK(on(RELAY_HEATER_PIN));
+}
+
+static void testDhcpFailure() {
+  begin("DHCP server is off: does not block the main loop all the time");
+  mockMaintain = 3;
+  mockMaintainCalls = 0;
+  run(60);
+  CHECK(mockMaintainCalls >= 1 && mockMaintainCalls <= 5);
+  mockMaintain = 0;
+  water.enabled = true;
+  water.sump = 0;
+  run(40);
+  mockMaintainCalls = 0;
+  run(10);
+  CHECK(on(RELAY_WATER_REPOSITION_PUMP_PIN) && mockMaintainCalls == 0);
+}
+
+static void testClockFailure() {
+  begin("timers are suspended while the clock does not answer");
+  setTime(22, 50);
+  run(2);
+  CHECK(bitRead(_hasTimer, RELAY_LIGHTS));
+  mockClockFails = true;
+  run(5);
+  CHECK(bitRead(_hasTimer, RELAY_LIGHTS));         // just a glitch
+  run(20);
+  CHECK(!bitRead(_hasTimer, RELAY_LIGHTS) && on(RELAY_LIGHTS_PIN));
+  mockClockFails = false;
+  setTime(23, 10);
+  run(3);
+  CHECK(bitRead(_hasTimer, RELAY_LIGHTS) && !on(RELAY_LIGHTS_PIN));
+}
+
+static void testInvalidBounds() {
+  begin("alarm bounds out of range are ignored");
+  for (float value : {100.0f, -5.0f, NAN}) {
+    lblTemperatureMax.command(HANumeric(value), &lblTemperatureMax);
+    lblTemperatureMin.command(HANumeric(value), &lblTemperatureMin);
+    lblPhMax.command(HANumeric(value), &lblPhMax);
+    lblPhMin.command(HANumeric(value), &lblPhMin);
+  }
+  CHECK(fabs(_temperatureMax - DEFAULT_ALARM_BOUND_TEMP_MAX) < 0.01 && fabs(_temperatureMin - DEFAULT_ALARM_BOUND_TEMP_MIN) < 0.01);
+  CHECK(fabs(_phMax - DEFAULT_ALARM_BOUND_PH_MAX) < 0.01 && fabs(_phMin - DEFAULT_ALARM_BOUND_PH_MIN) < 0.01);
+  _temperatureMax = 100;
+  saveConfigurations();
+  reboot();
+  CHECK(fabs(_temperatureMax - DEFAULT_ALARM_BOUND_TEMP_MAX) < 0.01);
+}
+
 static void testPersistence() {
   begin("timers and configurations survive a restart");
   command("add timer: 1 2 3 4 cooler");
@@ -462,6 +594,13 @@ int main() {
   testThermostat();
   testEvaporation();
   testPwc();
+  testManualDrain();
+  testPwcRefused();
+  testBlockSurvivesPowerLoss();
+  testFrozenLoop();
+  testDhcpFailure();
+  testClockFailure();
+  testInvalidBounds();
   testPersistence();
   testInvalidCommands();
   testTimeSynchronization();

@@ -314,6 +314,9 @@
 #define NETWORK_DHCP_TIMEOUT 5000UL                // maximum time waiting for an ip address
 #define NETWORK_CONNECT_TIMEOUT 2000               // maximum time waiting for the MQTT broker
 #define BUTTON_DEBOUNCE_TIME 50UL                  // push button debounce
+#define LOOP_FROZEN_TIME 30000U                    // pumps and heater are turned off if the main loop freezes for this long (maximum: 65000)
+#define CLOCK_MAX_FAILURES 10                      // consecutive clock reading failures (one each second) to suspend the timers
+#define DHCP_REBIND_FAILED 3                       // "Ethernet.maintain" result (do not change)
 //
 // debug & testing flags
 //
@@ -431,8 +434,9 @@
 #define EEPROM_FLAG_FEEDER_TIMERS_ENABLED_BIT 1
 #define EEPROM_ALARM_BOUNDS_ADDRESS 2
 #define EEPROM_FEEDER_TURNS_ADDRESS (EEPROM_ALARM_BOUNDS_ADDRESS + 4 * sizeof(float))
-#define EEPROM_TIMERS_ADDRESS (EEPROM_FEEDER_TURNS_ADDRESS + 1)
-#define EEPROM_START_CHECK 0x25                    // change it whenever the EEPROM layout changes
+#define EEPROM_BLOCKED_PUMPS_ADDRESS (EEPROM_FEEDER_TURNS_ADDRESS + 1)
+#define EEPROM_TIMERS_ADDRESS (EEPROM_BLOCKED_PUMPS_ADDRESS + 1)
+#define EEPROM_START_CHECK 0x26                    // change it whenever the EEPROM layout changes
 //
 // default alarm bounds and timers (used until something is saved on EEPROM)
 //
@@ -440,6 +444,11 @@
 #define DEFAULT_ALARM_BOUND_TEMP_MIN 26.0
 #define DEFAULT_ALARM_BOUND_PH_MAX 8.9
 #define DEFAULT_ALARM_BOUND_PH_MIN 7.5
+// accepted range for the alarm bounds
+#define TEMP_MIN 10
+#define TEMP_MAX 45
+#define PH_MIN 3
+#define PH_MAX 12
 // timers start/end hours
 #define DEFAULT_TIMER_LIGHT_ON 6
 #define DEFAULT_TIMER_LIGHT_OFF 23
@@ -616,6 +625,11 @@ void updateDisplay();
 void showPage();
 void loadConfigurations();
 void saveConfigurations();
+void saveBlockedPumps();
+void loadBlockedPumps();
+void setupHeartbeat();
+void checkHeartbeat();
+void recoverFromFreeze();
 void loadDefaultConfigurations();
 void loadDefaultTimers();
 bool loadTimers();
@@ -682,7 +696,9 @@ bool _relayOn[RELAY_SIZE];                              // current state
 bool _automaticOn[RELAY_SIZE];                          // state wanted by the automation
 Override _overrides[RELAY_SIZE];                        // user commands
 unsigned long _relayOnSince[RELAY_SIZE];
-bool _pumpBlocked[RELAY_SIZE];                          // pump exceeded its maximum time: blocked until "restart"
+bool _pumpBlocked[RELAY_SIZE];                          // pump exceeded its maximum time: blocked until "restart" (even after a power loss)
+volatile bool _loopAlive = true;                        // main loop is running (see "checkHeartbeat")
+volatile bool _loopFrozen = false;                      // main loop was frozen: pumps and heater were turned off
 bool _tooHot = false;
 // water levels
 WaterLevel _drainLevel = {DRAIN_WATER_LOW_LEVEL_SENSOR_PIN, false, false, 0};
@@ -702,7 +718,9 @@ byte _pressureHistoryCount = 0;
 byte _pressureHistoryNext = 0;
 // clock & timers
 DateTime _now;
-bool _clockValid = false;
+bool _clockFound = false;                               // clock module was found on startup
+bool _clockValid = false;                               // current time is known
+byte _clockFailures = 0;                                // consecutive reading failures
 timer _timers[MAX_NUMBER_OF_TIMERS];
 bool _timersEnabled = USE_STANDALONE_TIMERS;
 bool _feedingTimersEnabled = ENABLE_FEEDING_TIMER;
@@ -812,10 +830,13 @@ void setup() {
     #endif
   #endif
   loadConfigurations();
+  // [IMPORTANT] a power loss does not release a blocked pump: the water level sensor may still be broken
+  loadBlockedPumps();
   #if (USE_HOME_ASSISTANT == true)
     setupHomeAssistant();
   #endif
-  restart();
+  _automaticOn[RELAY_LIGHTS] = true;
+  setupHeartbeat();
 }
 
 void loop() {
@@ -823,6 +844,7 @@ void loop() {
   // main loop: each task runs on its own period and none of them waits (cooperative multitasking), so
   // buttons, water levels and safety limits are always being checked - even during a partial water change
   //
+  _loopAlive = true;
   if (testComponents())
     // testing routine was executed! do not continue!!!
     return;
@@ -893,6 +915,7 @@ void restart() {
   //
   for (byte i = 0; i < RELAY_SIZE; i++)
     _pumpBlocked[i] = false;
+  saveBlockedPumps();
   _pwcFailed = false;
   _automaticOn[RELAY_LIGHTS] = true;
   _page = PAGE_DATETIME;
@@ -906,6 +929,13 @@ void startPwc() {
   #if (USE_RELAYS == true && USE_WATER_LEVEL_SENSORS == true)
     if (_mode == MODE_PWC)
       return;
+    if (_drainLevel.low || _sumpLevel.low || _pumpBlocked[RELAY_DRAIN] || _pumpBlocked[RELAY_REPOSITION]) {
+      // [IMPORTANT] a broken sensor also reports "low": the PWC would skip the drain and refill a full aquarium.
+      // A blocked pump must be acknowledged before ("restart")
+      _pwcFailed = true;
+      _displayChanged = true;
+      return;
+    }
     restart();
     _pwcStep = PWC_DRAIN;
     _pwcStepStart = millis();
@@ -948,8 +978,9 @@ void updatePwc() {
       if (_sumpLevel.low)
         _pwcStep = PWC_REFILL;
       else if (millis() - _pwcStepStart > PWC_SUMP_MAX_TIME)
-        // the aquarium is already overflowing into the sump: there is nothing to refill
-        finishPwc(true);
+        // the aquarium is already overflowing into the sump: there is nothing to refill (otherwise, the sump
+        // pump or the sensor is broken)
+        finishPwc(!_drainLevel.low);
       break;
     case PWC_REFILL:
       if (!_sumpLevel.low)
@@ -989,9 +1020,11 @@ void setOverride(byte relay, bool state) {
     // PWC, manual cleaning or turned off: only the lights can be changed
     return;
 
-  if (state)
+  if (state && _pumpBlocked[relay]) {
     // user is aware: gives one more chance for a blocked pump
     _pumpBlocked[relay] = false;
+    saveBlockedPumps();
+  }
   _overrides[relay] = (state ? OVERRIDE_ON : OVERRIDE_OFF);
 }
 
@@ -1005,6 +1038,8 @@ void controlRelays() {
   // relays states: automation < user < safety rules
   //
   bool wanted[RELAY_SIZE];
+  if (_loopFrozen)
+    recoverFromFreeze();
   automaticStates(wanted);
 
   for (byte i = 0; i < RELAY_SIZE; i++) {
@@ -1072,8 +1107,11 @@ void applySafetyRules(bool* wanted) {
     wanted[RELAY_SUMP] = false;
     wanted[RELAY_HEATER] = false;
   }
-  if (_drainLevel.low)
+  if (_drainLevel.low) {
     wanted[RELAY_DRAIN] = false;
+    // the user command is done: do not drain again after the refill
+    _overrides[RELAY_DRAIN] = OVERRIDE_NONE;
+  }
 
   // pumps that may flood the house: limited by time
   const byte pumps[] = {RELAY_REPOSITION, RELAY_DRAIN};
@@ -1085,12 +1123,69 @@ void applySafetyRules(bool* wanted) {
 
     if (_relayOn[pump] && wanted[pump] && millis() - _relayOnSince[pump] > limit) {
       _pumpBlocked[pump] = true;
+      saveBlockedPumps();
       _overrides[pump] = OVERRIDE_NONE;
       _displayChanged = true;
     }
     if (_pumpBlocked[pump])
       wanted[pump] = false;
   }
+}
+
+//
+// main loop heartbeat
+//
+// The ethernet library waits forever if the module fails in the middle of a transmission, and nothing else would
+// turn off a pump. This check runs on a timer interruption (each ~1 ms), so it works even with a frozen main loop
+//
+void setupHeartbeat() {
+  #if defined(__AVR__) && (USE_RELAYS == true)
+    // shares the timer 0 with "millis": only enables one more interruption
+    TIMSK0 |= _BV(OCIE0B);
+  #endif
+}
+
+#if defined(__AVR__) && (USE_RELAYS == true)
+  ISR(TIMER0_COMPB_vect) {
+    checkHeartbeat();
+  }
+#endif
+
+void checkHeartbeat() {
+  static unsigned int stalledTime = 0;
+  if (_loopAlive) {
+    _loopAlive = false;
+    stalledTime = 0;
+    return;
+  }
+  if (stalledTime < LOOP_FROZEN_TIME) {
+    stalledTime++;
+    return;
+  }
+  if (_loopFrozen)
+    return;
+  _loopFrozen = true;
+  #if (USE_RELAYS == true)
+    digitalWrite(RELAY_PINS[RELAY_DRAIN], HIGH);
+    digitalWrite(RELAY_PINS[RELAY_REPOSITION], HIGH);
+    digitalWrite(RELAY_PINS[RELAY_HEATER], HIGH);
+  #endif
+}
+
+void recoverFromFreeze() {
+  //
+  // main loop is back: the pumps that were running keep blocked until "restart"
+  //
+  const byte pumps[] = {RELAY_REPOSITION, RELAY_DRAIN};
+  for (byte i = 0; i < 2; i++) {
+    if (_relayOn[pumps[i]])
+      _pumpBlocked[pumps[i]] = true;
+    _relayOn[pumps[i]] = false;
+  }
+  _relayOn[RELAY_HEATER] = false;
+  saveBlockedPumps();
+  _loopFrozen = false;
+  _displayChanged = true;
 }
 
 void writeRelay(byte relay, bool state) {
@@ -1634,19 +1729,27 @@ void setupClock() {
     if (_clock.lostPower() || DEBUG_RTC_ROUTINE)
       // sets sketch compilation date and time (until next home assistant synchronization)
       _clock.adjust(DateTime(F(__DATE__), F(__TIME__)));
-    _clockValid = true;
+    _clockFound = true;
     readClock();
   #endif
 }
 
 void readClock() {
   #if (USE_RTC_CLOCK == true)
-    if (_clockValid) {
-      const DateTime now = _clock.now();
-      if (now.isValid())
-        // otherwise, keeps last value until next reading
-        _now = now;
+    if (!_clockFound)
+      return;
+    const DateTime now = _clock.now();
+    if (now.isValid()) {
+      _now = now;
+      _clockValid = true;
+      _clockFailures = 0;
     }
+    else if (_clockFailures < CLOCK_MAX_FAILURES)
+      // keeps last value until next reading
+      _clockFailures++;
+    else
+      // timers are suspended until the clock is back
+      _clockValid = false;
   #endif
 }
 
@@ -1793,7 +1896,7 @@ void loadConfigurations() {
 
     float bounds[4];
     EEPROM.get(EEPROM_ALARM_BOUNDS_ADDRESS, bounds);
-    if (bounds[0] > bounds[1] && bounds[2] > bounds[3]) {
+    if (bounds[0] > bounds[1] && bounds[2] > bounds[3] && bounds[0] <= TEMP_MAX && bounds[1] >= TEMP_MIN && bounds[2] <= PH_MAX && bounds[3] >= PH_MIN) {
       // otherwise, corrupted data (also NaN): keeps the default values
       _temperatureMax = bounds[0];
       _temperatureMin = bounds[1];
@@ -1823,9 +1926,30 @@ void saveConfigurations() {
     const float bounds[4] = {_temperatureMax, _temperatureMin, _phMax, _phMin};
     EEPROM.put(EEPROM_ALARM_BOUNDS_ADDRESS, bounds);
     EEPROM.update(EEPROM_FEEDER_TURNS_ADDRESS, _feederTurns);
+    saveBlockedPumps();
     saveTimers();
     // must be the last one: a power loss while saving should not validate garbage
     EEPROM.update(EEPROM_START_ADDRESS, EEPROM_START_CHECK);
+  #endif
+}
+
+void saveBlockedPumps() {
+  //
+  // one bit for each relay (only writes on changes)
+  //
+  #if (USE_EEPROM == true)
+    byte blocked = 0x00;
+    for (byte i = 0; i < RELAY_SIZE; i++)
+      bitWrite(blocked, i, _pumpBlocked[i]);
+    EEPROM.update(EEPROM_BLOCKED_PUMPS_ADDRESS, blocked);
+  #endif
+}
+
+void loadBlockedPumps() {
+  #if (USE_EEPROM == true)
+    const byte blocked = EEPROM.read(EEPROM_BLOCKED_PUMPS_ADDRESS);
+    for (byte i = 0; i < RELAY_SIZE; i++)
+      _pumpBlocked[i] = bitRead(blocked, i);
   #endif
 }
 
@@ -1911,10 +2035,6 @@ void loadDefaultTimers() {
 //--------------------------------------------------------------------------------------------------
 #if (USE_HOME_ASSISTANT == true)
 
-  #define TEMP_MIN 10
-  #define TEMP_MAX 45
-  #define PH_MIN 3
-  #define PH_MAX 12
   #define NUMBER_STEP 0.1
   #define MQTT_ENTITIES 32                         // maximum number of home assistant entities (30 in use)
 
@@ -2089,7 +2209,14 @@ void loadDefaultTimers() {
       _networkTask.started = false;
     }
 
-    Ethernet.maintain();
+    // renewing the ip address also may take some seconds
+    if (canWait && Ethernet.maintain() == DHCP_REBIND_FAILED) {
+      // DHCP server is off: starts again later, instead of trying (and waiting) on every loop
+      _networkReady = false;
+      _networkTask.started = true;
+      _networkTask.last = millis();
+      return;
+    }
     if (!mqtt.isConnected() && (!canWait || !_networkTask.due()))
       return;
     mqtt.loop();
@@ -2196,13 +2323,15 @@ void loadDefaultTimers() {
     if (!value.isSet())
       return;
     const float number = value.toFloat();
-    if (sender == &lblTemperatureMin && number < _temperatureMax)
+    const bool validTemperature = (number >= TEMP_MIN && number <= TEMP_MAX);
+    const bool validPh = (number >= PH_MIN && number <= PH_MAX);
+    if (sender == &lblTemperatureMin && validTemperature && number < _temperatureMax)
       _temperatureMin = number;
-    else if (sender == &lblTemperatureMax && number > _temperatureMin)
+    else if (sender == &lblTemperatureMax && validTemperature && number > _temperatureMin)
       _temperatureMax = number;
-    else if (sender == &lblPhMax && number > _phMin)
+    else if (sender == &lblPhMax && validPh && number > _phMin)
       _phMax = number;
-    else if (sender == &lblPhMin && number < _phMax)
+    else if (sender == &lblPhMin && validPh && number < _phMax)
       _phMin = number;
     else if (sender == &lblFeederTurns && number >= 1 && number <= FEEDER_TURNS_MAX)
       _feederTurns = (byte)number;
@@ -2429,7 +2558,7 @@ void loadDefaultTimers() {
     //
     #if (USE_RTC_CLOCK == true)
       unsigned int day, month, year, hour, minute, second;
-      if (!_clockValid || sscanf_P(message, PSTR("%u %u %u %u %u %u"), &day, &month, &year, &hour, &minute, &second) != 6)
+      if (!_clockFound || sscanf_P(message, PSTR("%u %u %u %u %u %u"), &day, &month, &year, &hour, &minute, &second) != 6)
         return false;
       if (year < 2024 || year > 2099)
         return false;
