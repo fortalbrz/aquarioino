@@ -1,7 +1,7 @@
 //------------------------------------------------------------------------------------------------------------------
 //
 //
-// AQUARIO.INO - Aquarium Automation with Home Assistant
+// AQUARIO.INO - Aquarium Automation with Home Assistant/MQTT
 //
 //                                 _.'.__
 //                              _.'      .
@@ -21,8 +21,11 @@
 // source code: https://github.com/fortalbrz/aquarioino
 // see readme: https://github.com/fortalbrz/aquarioino#readme
 //
-// making off: https://youtu.be/3CjU-o5LTEI (version 1.0)
-// overview: https://youtu.be/8RszBkeuUlk (version 1.0)
+// For a "light" version of this project please check: https://github.com/fortalbrz/aquarioino/betaino
+//
+//
+// making off: https://youtu.be/3CjU-o5LTEI (version 1.0) [pt]
+// overview: https://youtu.be/8RszBkeuUlk (version 1.0) [pt]
 //
 // optimed fpr Arduino Mega 2560 pro mini (CI CH340G)
 // - 70 digital I/O, 16 analog inputs, 14 PWM, 4 UART
@@ -531,6 +534,7 @@ struct measure {
   //
   // pH pressure sensor ()
   //
+  
 #endif
 
 #if (USE_HOME_ASSISTANT == true)

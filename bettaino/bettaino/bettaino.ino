@@ -235,7 +235,7 @@
 #define WATER_SENSOR_HIGH_LEVEL_TIME 20000            // waiting time  to ensure some margin to the "water refill", in miliseconds (default: 20 s)
 #define LOOP_TIME 200                                 // processor loop timer, in miliseconds
 #define SERIAL_BAUDRATE 9600                          // serial monitor baud rate (only for debuging)
-#define EEPROM_ADDRESS 0                              // eeprom address
+#define EEPROM_CRC 0x18                               // eeprom error check
 #define RELAY_SIZE 4                                  // relay module number of channels 
 //
 // pins definitions (ModeMCU)
@@ -597,6 +597,9 @@ void setup() {
     Serial.println(F(" "));
     Serial.println(F("-- Debug Mode --"));
   #endif
+
+  // start eeprom for 2 bytes
+  EEPROM.begin(2);
 
   // relays
   for(unsigned int i = 0; i < RELAY_SIZE; i++) {    
@@ -1249,13 +1252,13 @@ void loadConfig() {
   //
   // loads configurations from EEPROM
   //
-  byte states = EEPROM.read(EEPROM_ADDRESS);
+  byte crc = EEPROM.read(0);  
   // "crc": expected 101
-  bool crc = (bitRead(states, 0) == 1 && bitRead(states, 1) == 0 && bitRead(states, 2) == 1);
-  if (crc) {
-    _sumpEnabled = (bitRead(states, 3) == 1);
-    _repoEnabled = (bitRead(states, 4) == 1);
-    _alarmEnabled = (bitRead(states, 5) == 1);
+  if (crc == EEPROM_CRC) {
+    byte states = EEPROM.read(1);
+    _sumpEnabled = (bitRead(states, 0) == 1);
+    _repoEnabled = (bitRead(states, 1) == 1);
+    _alarmEnabled = (bitRead(states, 2) == 1);
   } else {
     // previous data not found: set default values
     _sumpEnabled = true;
@@ -1280,28 +1283,26 @@ void saveConfig() {
   //
   // saves configurations to EEPROM
   //
-  byte states = 0x00;
-  // "crc": expected 101
-  bitSet(states, 0);
-  bitSet(states, 2);
-  // enables sump pump automation
+  byte states = 0x00;  
   if (_sumpEnabled)
-    bitSet(states, 3);
-  // enables repo pump automation
+    bitSet(states, 0);  
   if (_repoEnabled)
-    bitSet(states, 4);
+    bitSet(states, 1);
   if (_alarmEnabled)
-    bitSet(states, 5);
+    bitSet(states, 2);
 
-  // emulates EEPROM.update() 
-  byte previous_states = EEPROM.read(EEPROM_ADDRESS);
-  if (previous_states != states)
-    EEPROM.write(EEPROM_ADDRESS, states);  
+  byte crc = EEPROM.read(0);
+  byte previous = EEPROM.read(1);
+  if (crc != EEPROM_CRC || previous != states) {
+    EEPROM.write(0, EEPROM_CRC);
+    EEPROM.write(1, states);
+    EEPROM.commit();
 
-  #if (DEBUG_MODE == true)
-    Serial.print(F(" - configuration saved: "));
-    Serial.println(states, BIN);
-  #endif
+    #if (DEBUG_MODE == true)
+      Serial.print(F(" - configuration saved: "));
+      Serial.println(states, BIN);
+    #endif
+  }
 }
 
 //--------------------------------------------------------------------------------------------------
