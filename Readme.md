@@ -42,6 +42,7 @@
      - new home assistant entities: water levels, alarm, weather forecast and pumps switches
      - timers and alarm bounds are saved on EEPROM
      - timers over midnight (e.g., 20:00 to 05:00)
+     - [Wi-fi](#lan-or-wi-fi) as an alternative to the RJ45 cable (ESP32 module)
      - automated tests
    - version 2.0: IoT 
      - home assistant integration (MQTT)
@@ -117,7 +118,7 @@
  - [2 immersible flow water pump](https://produto.mercadolivre.com.br/MLB-2205913740-motor-bomba-submersa-para-aquario-fontes-agua-bivolt-_JM) (cheap / low flow pump of around 3w - *optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*)
  - [1 external water pump 12v](https://produto.mercadolivre.com.br/MLB-2138007025-mini-bomba-6v-a-12v-agua-ar-vacuo-aquario-rs-385-_JM) (*water / air / vacuum*, i.e. "water reposition" pump - *optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*)
  - 1 real time clock module RTC DS3231 (*optional, but required by timers*)
- - 1 ethernet module ENC28J60 (or W5100 / W5500) (*optional, required by home assistant integration*)
+ - 1 ethernet module ENC28J60 (or W5100 / W5500) **or** 1 ESP32 board (ESP32-WROOM-32) with 3 resistors (2 x 1k and 1 x 2k olhm) and a 5v USB phone charger (*optional, required by home assistant integration: see [LAN or Wi-fi](#lan-or-wi-fi)*)
  - [1 LCD 16 x 2 display module](https://produto.mercadolivre.com.br/MLB-2679096309-display-lcd-16x2-1602-fundo-verde-_JM) and 1 trimpot 10k olhm (*optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*) 
  - [6 tactile push button keys](https://produto.mercadolivre.com.br/MLB-1858468268-kit-10x-chave-tactil-push-button-6x6x5mm-arduino-eletrnica-_JM) and 6 x resistors 1k olhm (*optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*)
  - [6 female recessed sockets](https://produto.mercadolivre.com.br/MLB-1844503844-6-tomada-embutir-fmea-preta-3-pinos-10a-painel-aparelho-_JM) (*optional: pretty relay outputs on wooden case...*) 
@@ -154,6 +155,67 @@
 
 
  
+## LAN or Wi-fi
+
+There are two ways to connect the aquarium to home assistant, with the same device, entities and MQTT topics (automations do not change):
+
+|                 | LAN (default)                            | Wi-fi                                                                                   |
+|-----------------|------------------------------------------|-----------------------------------------------------------------------------------------|
+| USE_WIFI_MODULE | false                                    | true                                                                                    |
+| hardware        | RJ45 cable and ethernet module           | ESP32 board                                                                             |
+| sketches        | [aquarioino.ino](https://github.com/fortalbrz/aquarioino/blob/main/aquarioino/aquarioino.ino) | *aquarioino.ino* (Mega) and [aquarioino_wifi.ino](https://github.com/fortalbrz/aquarioino/blob/main/aquarioino_wifi/aquarioino_wifi.ino) (ESP32) |
+| MQTT settings   | *aquarioino.ino*                         | *aquarioino_wifi.ino*                                                                   |
+| lights relay    | pin 19                                   | pin **33**                                                                              |
+| UV filter relay | pin 18                                   | pin **34**                                                                              |
+
+On Wi-fi, all the aquarium control stays on the Mega: if the ESP32, the Wi-fi or the broker fails, the aquarium keeps working and the entities become "unavailable".
+
+### Wi-fi module wiring
+
+| Mega          | ESP32         | Remark                                                                                               |
+|---------------|---------------|------------------------------------------------------------------------------------------------------|
+| pin 18 (TX1)  | GPIO 16 (RX2) | **[IMPORTANT]** by a voltage divider (the ESP32 is a 3.3v board): see below                          |
+| pin 19 (RX1)  | GPIO 17 (TX2) | **[IMPORTANT]** by a 1k olhm resistor in series (protects both boards if just one of them is on)     |
+| Gnd           | GND           | required                                                                                             |
+| no connection | USB port      | power: a 5v USB phone charger (the ESP32 needs up to 500 mA: do not use the "5V" pin of the Mega)     |
+
+```
+Mega pin 18 ----[ 1k ]----+---- ESP32 GPIO 16
+                          |
+                        [ 2k ]
+                          |
+Mega Gnd -----------------+---- ESP32 GND
+
+Mega pin 19 ----[ 1k ]--------- ESP32 GPIO 17
+```
+
+Boards with an ESP32-WROVER use GPIO 16 and 17 for their memory: choose other pins (*LINK_RX_PIN* and *LINK_TX_PIN*).
+
+### Changing from LAN to Wi-fi
+
+**[IMPORTANT]** follow this order. The pins 18 and 19 change their function, so old wires with the new sketch (or the opposite) make the UV filter relay switch without control, and may damage the ESP32.
+
+  1. Unplug the pumps, heater and lamps from the power outlets.
+  2. On the Arduino IDE, install the "esp32" boards (by Espressif Systems) and the "home-assistant-integration" library, and select the board "ESP32 Dev Module".
+  3. Set the network name, passwords and broker on *aquarioino_wifi.ino*, and upload it to the ESP32 (still not connected to the Mega). Unplug the ESP32 after that: two boards connected to home assistant as the same device disturb each other.
+  4. Set *USE_WIFI_MODULE* to true on *aquarioino.ino*, and upload it to the Mega.
+  5. Turn everything off. Move the lights relay wire from pin 19 to 33, and the UV filter relay wire from pin 18 to 34. Remove the ethernet module.
+  6. Connect the ESP32 as shown above, and turn on the power.
+  7. Check on home assistant if the entities are available, and test the lights and the UV filter before plugging everything back.
+
+To go back to LAN:
+
+  1. Unplug the pumps, heater and lamps from the power outlets.
+  2. Unplug the ESP32 from its charger **and** from the Mega. Do not leave it on: both boards are the same device for home assistant, and the broker would keep disconnecting them.
+  3. Upload *aquarioino.ino* with *USE_WIFI_MODULE* as false.
+  4. Turn everything off, move the two relay wires back (lights to pin 19 and UV filter to pin 18) and connect the ethernet module.
+
+### Wi-fi remarks
+
+  - Commands are ignored during the first 6 s after a restart of the Mega, and a command that does not reach it in 5 s is discarded: check the entity state on home assistant.
+  - The "states" message waits while the "drain" or "water reposition" pumps are running.
+  - After a connection, the entities are "unavailable" until all values are received from the Mega (up to 10 s).
+
 ## Assembly 
 
 ### Water level sensors
@@ -292,6 +354,7 @@ Most of the flags work with their default values. Before uploading the sketch, c
 #define MQTT_USERNAME  "mqtt-user"           // your MQTT user
 #define MQTT_PASSWORD  "mqtt-pass"           // your MQTT password
 #define USE_ETHERNET_ENC28J60 true           // false for W5100 / W5500 modules
+#define USE_WIFI_MODULE false                // true for Wi-fi (ESP32): see "LAN or Wi-fi" before changing it!
 
 // water safety: measure your pumps! (in miliseconds)
 #define WATER_REPOSITION_MAX_TIME 300000UL   // evaporation refill (each run)
@@ -306,6 +369,8 @@ Most of the flags work with their default values. Before uploading the sketch, c
 #define ALTITUDE_METERS 0                    // your altitude
 ```
 
+On Wi-fi, the network settings (WIFI_SSID, WIFI_PASSWORD and MQTT_*) are at the beginning of *aquarioino_wifi.ino*.
+
 **[IMPORTANT]** do not publish the sketch with your real passwords (e.g., on a GitHub fork).
 
 ### All flags
@@ -313,8 +378,9 @@ Most of the flags work with their default values. Before uploading the sketch, c
 | flag / macro                         | default            | description                                                                                                                               |
 |--------------------------------------|--------------------|-------------------------------------------------------------------------------------------------------------------------------------------|
 | USE_LCD_DISPLAY                      | true               | enables/disables LCD display (disable it to not use the LCD display)                                                                      |
-| USE_HOME_ASSISTANT                   | true               | enables/disables home assistant integration (disable it to not use the LAN ethernet module)                                               |
-| USE_ETHERNET_ENC28J60                | true               | true for ENC28J60 ethernet module, false for W5100 / W5500 modules                                                                        |
+| USE_HOME_ASSISTANT                   | true               | enables/disables home assistant integration (disable it to not use the LAN ethernet module or the wi-fi module)                           |
+| USE_WIFI_MODULE                      | false              | false for LAN (ethernet module), true for Wi-fi (ESP32) - see [LAN or Wi-fi](#lan-or-wi-fi)                                               |
+| USE_ETHERNET_ENC28J60                | true               | LAN only: true for ENC28J60 ethernet module, false for W5100 / W5500 modules                                                              |
 | USE_WATER_PH_SENSOR                  | true               | enables/disables water pH sensor (disable it to not use the Ph4502c sensor)                                                               |
 | USE_WATER_TEMPERATURE_SENSOR         | true               | enables/disables water temperature sensor (disable it to not use the DS18B20 temperature sensor)                                          |
 | USE_AIR_TEMPERATURE_SENSOR           | true               | enables/disables air temperature and humidity sensor (disable it to not use the DHT11 sensor)                                             |
@@ -369,6 +435,10 @@ Most of the flags work with their default values. Before uploading the sketch, c
 | NETWORK_CONNECT_TIMEOUT              | 2000               | maximum time waiting for the MQTT broker (in miliseconds)                                                                                 |
 | BUTTON_DEBOUNCE_TIME                 | 50                 | push buttons debounce (in miliseconds)                                                                                                    |
 | LOOP_FROZEN_TIME                     | 30000              | pumps and heater are turned off if the main loop freezes for this long (in miliseconds, maximum: 65000) - see [safety](#safety)           |
+| LINK_BAUD_RATE                       | 38400              | Wi-fi only: speed of the serial link (the same on both sketches)                                                                          |
+| LINK_STARTUP_TIME                    | 6000               | Wi-fi only: commands are ignored for this long after a restart of the Mega (in miliseconds) - do not reduce it                            |
+| LINK_REFRESH_TIME                    | 10000              | Wi-fi only: period to send all values again to the wi-fi module (in miliseconds)                                                          |
+| LINK_COMMAND_MEMORY_TIME             | 10000              | Wi-fi only: a command repeated by the wi-fi module during this time is not executed again (in miliseconds)                                |
 | CLOCK_MAX_FAILURES                   | 10                 | consecutive clock reading failures (one each second) to suspend the timers                                                                |
 | DEBUG_MODE                           | false              | enable/disables serial debugging messages                                                                                                 |
 | DEBUG_LCD_ROUTINE                    | false              | runs testing routine for LCD display (shows a test message)                                                                               |
@@ -442,7 +512,7 @@ Temperatures are accepted from 10 to 32 celsius (TEMP_MIN and TEMP_MAX) and pH f
 ## MQTT topics
 
 - **aquarioino/state/f024afe632a4/avty_t**: sensors availability ("*online*" / "*offline*"), where *f024afe632a4* is the MAC address set on the sketch
-- **aquarioino/cmd**: pushes commands to solution (up to 63 characters, not case sensitive)
+- **aquarioino/cmd**: pushes commands to solution (up to 63 characters, or 52 on Wi-fi; not case sensitive)
   - "off": turn off the solution ("restart" to go back)
   - "restart": back to normal operation (also acknowledges failures and releases blocked pumps)
   - "pwc": starts the water partial change (PWC) routine (refused if a water level is low or a pump is blocked)
@@ -469,6 +539,9 @@ Temperatures are accepted from 10 to 32 celsius (TEMP_MIN and TEMP_MAX) and pH f
   - "delete timer: [timer id]": delete timer by timer "id" (e.g. 4)
   - "delete all timers": deletes all relay timers (warning: all timers will be erased)
   - "default timers": sets default relay timers (i.e. timers "factory reset", warning: all timers will be erased)
+  - "set temp max: [celsius]", "set temp min: [celsius]", "set ph max: [pH]", "set ph min: [pH]": changes the alarm bounds ("save" to keep it after a power loss)
+  - "set feeder turns: [turns]": changes the number of stepper motor feeder turns
+  - "time: [dd] [MM] [yyyy] [hh] [mm] [ss]": adjusts the clock (the same as **ha/datetime**)
   - "save": saves current configurations on EEPROM
   - "states": publishes internal states at topic **aquarioino/state** (see bellow)
 
@@ -586,9 +659,10 @@ mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "enabl
 mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "default timers"
 ```
 
-Alarm bounds and feeder turns are changed on home assistant ([numbers](#mqtt-configurations-numbers)) and need to be saved in order to survive a power loss:
+Alarm bounds and feeder turns (also available as home assistant [numbers](#mqtt-configurations-numbers)) need to be saved in order to survive a power loss:
 
 ```
+mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "set temp max: 29.5"
 mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t aquarioino/cmd -m "save"
 ```
 
@@ -613,8 +687,8 @@ mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t ha/datetime -m "31 12 20
 |                  | LCD_PIN_D6                           | 3             | LCD pin 13 (see LCD connections bellow)                                                                  |
 |                  | LCD_PIN_D7                           | 2             | LCD pin 14 (see LCD connections bellow)                                                                  |
 | Relay            | RELAY_HEATER_PIN                     | 22            | heater relay pin (normally open, from 110vac to case power plug)                                         |
-|                  | RELAY_LIGHTS_PIN                     | 19            | lights relay pin (normally open, from 110vac to case power plug)                                         |
-|                  | RELAY_FILTER_UV_PIN                  | 18            | UV filter relay pin (normally open, from 110vac to case power plug)                                      |
+|                  | RELAY_LIGHTS_PIN                     | 19            | lights relay pin - **33 on Wi-fi** (normally open, from 110vac to case power plug)                                         |
+|                  | RELAY_FILTER_UV_PIN                  | 18            | UV filter relay pin - **34 on Wi-fi** (normally open, from 110vac to case power plug)                                      |
 |                  | RELAY_SUMP_PUMP_PIN                  | 17            | sump pump relay pin (normally open, from 110vac to case power plug)                                      |
 |                  | RELAY_DRAIN_PUMP_PIN                 | 16            | "drain" pump relay pin (normally open, from 110vac to case power plug)                                   |
 |                  | RELAY_WATER_REPOSITION_PUMP_PIN      | 13            | water reposition pump relay pin (normally open, from 12vdc power source to water reposition pump)        |
@@ -636,6 +710,8 @@ mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t ha/datetime -m "31 12 20
 | Stepper motor    | STEPPER_MOTOR_STEP_PIN               | 31            | stepper motor driver "STEP" (only if FEEDING_AS_PUSH_BUTTON is false)                                    |
 |                  | STEPPER_MOTOR_DIRECTION_PIN          | 32            | stepper motor driver "DIR" (only if FEEDING_AS_PUSH_BUTTON is false)                                     |
 | Ethernet         | ETHERNETMODULE_PIN_CS                | 10            | ENC28J60 "CS" - see ethernet connections bellow                                                          |
+| Wi-fi module     | (Serial1 - TX1, fixed)               | 18            | ESP32 GPIO 16, by a voltage divider (Wi-fi only) - see [wi-fi module wiring](#wi-fi-module-wiring) |
+|                  | (Serial1 - RX1, fixed)               | 19            | ESP32 GPIO 17 (Wi-fi only) - see [wi-fi module wiring](#wi-fi-module-wiring) |
 
  
 ### LCD pin outs
@@ -704,6 +780,8 @@ mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t ha/datetime -m "31 12 20
 
 ### Ethernet module (ENC28J60)
 
+LAN only. For the ESP32, see [wi-fi module wiring](#wi-fi-module-wiring).
+
 | Pin      | Connection                                                       |
 |----------|------------------------------------------------------------------|
 | VCC      | 3.3v (or 5v, only if the module has its own regulator)           |
@@ -717,6 +795,8 @@ mosquitto_pub -h BROKER_IP -u MQTT_USER -P MQTT_PASS -t ha/datetime -m "31 12 20
 ## Development
 
 The main loop never waits: each job (water levels, clock, sensors, display, network) runs on its own period, so all of them seem to run at the same time (cooperative multitasking). The exceptions are short and known: the feeder pulse (~0.3 s) and the network connection (some seconds, never while the "drain" or "water reposition" pumps are running). Please, do not use *delay* on new features.
+
+On Wi-fi, the Mega and the ESP32 exchange text lines (*[content]\*[CRC-8]*): the Mega sends its values when they change (and all of them each 10 s), and the ESP32 sends one command at a time and waits for its answer. See the [design](https://github.com/fortalbrz/aquarioino/blob/main/docs/superpowers/specs/2026-12-25-wifi-module-design.md).
 
 The sketches (also *betta.ino* and *wellspring.ino*) can be tested without hardware: [tests/host](https://github.com/fortalbrz/aquarioino/tree/main/tests/host) runs the real code on a computer, with simulated sensors, pumps, water and clock. It only requires [uv](https://docs.astral.sh/uv/):
 

@@ -27,12 +27,15 @@ jobs:
           - { sketch: aquarioino, flags: "DEBUG_MODE=true MAX_NUMBER_OF_TIMERS=200 FEEDING_AS_PUSH_BUTTON=false" }
           - { sketch: aquarioino, flags: "USE_HOME_ASSISTANT=false ENABLE_FEEDING=false USE_EEPROM=false" }
           - { sketch: aquarioino, flags: "USE_ETHERNET_ENC28J60=false USE_RTC_CLOCK=false USE_AIR_PRESSURE_SENSOR=false USE_WATER_LEVEL_SENSORS=false" }
+          - { sketch: aquarioino, flags: "USE_WIFI_MODULE=true" }
+          - { sketch: aquarioino, flags: "USE_WIFI_MODULE=true DEBUG_MODE=true MAX_NUMBER_OF_TIMERS=200" }
+          - { sketch: aquarioino_wifi, flags: "" }
+          - { sketch: aquarioino_wifi, flags: "DEBUG_MODE=true" }
           - { sketch: bettaino/bettaino, flags: "" }
           - { sketch: bettaino/bettaino, flags: "DEBUG_MODE=true WIRING_TEST_MODE=true PLAY_TUNES=false KEEP_SILENCE_TIME=false" }
           - { sketch: wellspring/wellspring, flags: "" }
           - { sketch: wellspring/wellspring, flags: "DEBUG_MODE=true PLAY_TUNES=false USE_PUSH_BUTTONS=false NUMBER_OF_RELAYS=1" }
     env:
-      ARDUINO_BOARD_MANAGER_ADDITIONAL_URLS: https://arduino.esp8266.com/stable/package_esp8266com_index.json
       FLAGS: ${{ matrix.flags }}
       SKETCH: ${{ matrix.sketch }}
     steps:
@@ -46,8 +49,19 @@ jobs:
           arduino-cli lib install OneWire@2.3.8 LiquidCrystal@1.0.7 DallasTemperature@4.1.0 "Adafruit BMP085 Library@1.2.4" \
             "DHT sensor library@1.4.7" RTClib@2.1.4 home-assistant-integration@2.1.0 EthernetENC@2.0.5 Ethernet@2.0.2
           echo "BOARD=arduino:avr:mega" >> "$GITHUB_ENV"
+      - name: Install ESP32 core and libraries
+        if: matrix.sketch == 'aquarioino_wifi'
+        env:
+          ARDUINO_BOARD_MANAGER_ADDITIONAL_URLS: https://github.com/espressif/arduino-esp32/releases/download/4.0.0/package_esp32_index.json
+        run: |
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@4.0.0
+          arduino-cli lib install home-assistant-integration@2.1.0
+          echo "BOARD=esp32:esp32:esp32" >> "$GITHUB_ENV"
       - name: Install NodeMCU core and libraries
-        if: matrix.sketch != 'aquarioino'
+        if: startsWith(matrix.sketch, 'bettaino') || startsWith(matrix.sketch, 'wellspring')
+        env:
+          ARDUINO_BOARD_MANAGER_ADDITIONAL_URLS: https://arduino.esp8266.com/stable/package_esp8266com_index.json
         run: |
           arduino-cli core update-index
           arduino-cli core install esp8266:esp8266@3.1.2

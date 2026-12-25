@@ -243,7 +243,8 @@
 // Configuration flags (enables or disables features in order to "skip" unwanted hardware)
 //
 #define USE_LCD_DISPLAY true                       // enables/disables LCD display (disable it to not use the LCD display)
-#define USE_HOME_ASSISTANT true                    // enables/disables home assistant integration (disable it to not use the LAN ethernet module)
+#define USE_HOME_ASSISTANT true                    // enables/disables home assistant integration (disable it to not use the LAN ethernet module or the wi-fi module)
+#define USE_WIFI_MODULE false                      // false for LAN (RJ45 cable and ethernet module), true for Wi-fi (ESP32 with "aquarioino_wifi.ino": two relays use other pins, see docs)
 #define USE_ETHERNET_ENC28J60 true                 // true for the ENC28J60 ethernet module ("EthernetENC" library), false for W5100/W5500 modules ("Ethernet" library)
 #define USE_WATER_PH_SENSOR true                   // enables/disables water pH sensor (disable it to not use the Ph4502c sensor)
 #define USE_WATER_TEMPERATURE_SENSOR true          // enables/disables water temperature sensor (disable it to not use the DS18B20 temperature sensor)
@@ -294,6 +295,7 @@
 //
 // MQTT configuration
 //
+// remark: LAN only, the wi-fi module has its own MQTT settings ("aquarioino_wifi.ino")
 #define MQTT_BROKER_ADDRESS "192.168.68.93"        // MQTT broker server ip
 #define MQTT_BROKER_PORT 1883                      // MQTT broker port
 #define MQTT_USERNAME  "mqtt-user"                 // can be omitted if not needed
@@ -317,6 +319,10 @@
 #define BUTTON_DEBOUNCE_TIME 50UL                  // push button debounce
 #define LOOP_FROZEN_TIME 30000U                    // pumps and heater are turned off if the main loop freezes for this long (maximum: 65000)
 #define CLOCK_MAX_FAILURES 10                      // consecutive clock reading failures (one each second) to suspend the timers
+#define LINK_BAUD_RATE 38400                       // serial link with the wi-fi module (the same of "aquarioino_wifi.ino")
+#define LINK_REFRESH_TIME 10000UL                  // time to send all values again to the wi-fi module
+#define LINK_STARTUP_TIME 6000UL                   // commands of the wi-fi module are ignored after a restart (do not reduce it: a command sent before the restart is repeated for up to 5 s)
+#define LINK_COMMAND_MEMORY_TIME 10000UL           // a command repeated by the wi-fi module during this time is not executed again
 #define DHCP_REBIND_FAILED 3                       // "Ethernet.maintain" result (do not change)
 //
 // debug & testing flags
@@ -334,7 +340,7 @@
 //
 // pins definitions (Arduino Mega 2560 pro mini)
 //
-// reserved: 20/21 (I2C: clock and barometer) and 50 to 53 (SPI: ethernet)
+// reserved: 20/21 (I2C: clock and barometer), 50 to 53 (SPI: ethernet, LAN only) and 18/19 (Serial1: ESP32, Wi-fi only)
 //
 // LCD
 #define LCD_PIN_RS 12                              // LCD pin 4   
@@ -346,8 +352,14 @@
 // relays
 #define RELAY_SIZE 8                               // do not change: 8 channels relay recommended!
 #define RELAY_HEATER_PIN 22                        // relay heater (normally open, common on 110vac) - [IMPORTANT] it was 20 up to version 2.0: conflicts with I2C!
-#define RELAY_LIGHTS_PIN 19                        // relay lightening (normally open, common on 110vac)
-#define RELAY_FILTER_UV_PIN 18                     // relay filter UV (normally open, common on 110vac)
+#if (USE_WIFI_MODULE == true)
+  // [IMPORTANT] pins 18 (TX1) and 19 (RX1) are connected to the ESP32: these relays should be moved!
+  #define RELAY_LIGHTS_PIN 33                      // relay lightening (normally open, common on 110vac)
+  #define RELAY_FILTER_UV_PIN 34                   // relay filter UV (normally open, common on 110vac)
+#else
+  #define RELAY_LIGHTS_PIN 19                      // relay lightening (normally open, common on 110vac)
+  #define RELAY_FILTER_UV_PIN 18                   // relay filter UV (normally open, common on 110vac)
+#endif
 #define RELAY_SUMP_PUMP_PIN 17                     // relay sump pump (normally open, common on 110vac)
 #define RELAY_DRAIN_PUMP_PIN 16                    // relay drain pump (normally open, common on 110vac)
 #define RELAY_WATER_REPOSITION_PUMP_PIN 13         // relay water reposition pump (normally open, common on 110vac) - remark: shared with the builtin led
@@ -459,7 +471,7 @@
 #define DEFAULT_TIMER_FEED_2 12
 #define DEFAULT_TIMER_FEED_3 18
 
-#if (USE_HOME_ASSISTANT == true)
+#if (USE_HOME_ASSISTANT == true && USE_WIFI_MODULE == false)
   #if (USE_ETHERNET_ENC28J60 == true)
     #include <EthernetENC.h>
   #else
@@ -603,6 +615,9 @@ class TextLine : public Print {
     using Print::write;
 };
 
+// values that can be changed by home assistant
+enum Setting : byte { SETTING_TEMP_MAX, SETTING_TEMP_MIN, SETTING_PH_MAX, SETTING_PH_MIN, SETTING_FEEDER_TURNS };
+
 //
 // wiring checks
 //
@@ -612,7 +627,9 @@ constexpr bool isRelayPin(byte pin, byte index = 0) {
 #if (USE_RELAYS == true && (USE_RTC_CLOCK == true || USE_AIR_PRESSURE_SENSOR == true))
   static_assert(!isRelayPin(20) && !isRelayPin(21), "pins 20 and 21 are the I2C bus (clock and barometer): move the relay to another pin!");
 #endif
-#if (USE_RELAYS == true && USE_HOME_ASSISTANT == true)
+#if (USE_RELAYS == true && USE_WIFI_MODULE == true)
+  static_assert(!isRelayPin(18) && !isRelayPin(19), "pins 18 and 19 are the serial port of the wi-fi module: move the relay to another pin!");
+#elif (USE_RELAYS == true && USE_HOME_ASSISTANT == true)
   static_assert(!isRelayPin(50) && !isRelayPin(51) && !isRelayPin(52) && !isRelayPin(53) && !isRelayPin(ETHERNETMODULE_PIN_CS),
     "pins 50 to 53 are the SPI bus (ethernet module): move the relay to another pin!");
 #endif
@@ -678,15 +695,18 @@ bool testComponents();
 #if (USE_HOME_ASSISTANT == true)
   void setupHomeAssistant();
   void handleNetwork();
-  void publishStates();
   void sendStatesMessage();
-  void onConnected();
-  void onMessage(const char* topic, const uint8_t* payload, uint16_t length);
-  void onLightStateCommand(bool state, HALight* sender);
-  void onSwitchCommand(bool state, HASwitch* sender);
-  void onButtonCommand(HAButton* sender);
-  void onNumberChange(HANumeric value, HANumber* sender);
+  #if (USE_WIFI_MODULE == false)
+    void publishStates();
+    void onConnected();
+    void onMessage(const char* topic, const uint8_t* payload, uint16_t length);
+    void onLightStateCommand(bool state, HALight* sender);
+    void onSwitchCommand(bool state, HASwitch* sender);
+    void onButtonCommand(HAButton* sender);
+    void onNumberChange(HANumeric value, HANumber* sender);
+  #endif
   bool synchronizeTime(const char* message);
+  bool changeSetting(Setting setting, float value);
   bool executeMqttCommand(char* command);
 #endif
 
@@ -2084,6 +2104,10 @@ void loadDefaultTimers() {
 //--------------------------------------------------------------------------------------------------
 #if (USE_HOME_ASSISTANT == true)
 
+  #if (USE_WIFI_MODULE == false)
+  //
+  // LAN: entities and MQTT connection
+  //
   #define NUMBER_STEP 0.1
   #define MQTT_ENTITIES 32                         // maximum number of home assistant entities (30 in use)
 
@@ -2371,20 +2395,19 @@ void loadDefaultTimers() {
     //
     if (!value.isSet())
       return;
-    const float number = value.toFloat();
-    const bool validTemperature = (number >= TEMP_MIN && number <= TEMP_MAX);
-    const bool validPh = (number >= PH_MIN && number <= PH_MAX);
-    if (sender == &lblTemperatureMin && validTemperature && number < _temperatureMax)
-      _temperatureMin = number;
-    else if (sender == &lblTemperatureMax && validTemperature && number > _temperatureMin)
-      _temperatureMax = number;
-    else if (sender == &lblPhMax && validPh && number > _phMin)
-      _phMax = number;
-    else if (sender == &lblPhMin && validPh && number < _phMax)
-      _phMin = number;
-    else if (sender == &lblFeederTurns && number >= 1 && number <= FEEDER_TURNS_MAX)
-      _feederTurns = (byte)number;
+    if (sender == &lblTemperatureMax)
+      changeSetting(SETTING_TEMP_MAX, value.toFloat());
+    else if (sender == &lblTemperatureMin)
+      changeSetting(SETTING_TEMP_MIN, value.toFloat());
+    else if (sender == &lblPhMax)
+      changeSetting(SETTING_PH_MAX, value.toFloat());
+    else if (sender == &lblPhMin)
+      changeSetting(SETTING_PH_MIN, value.toFloat());
+    else if (sender == &lblFeederTurns)
+      changeSetting(SETTING_FEEDER_TURNS, value.toFloat());
   }
+
+  #endif
 
   const char* stateText() {
     switch (_mode) {
@@ -2422,6 +2445,7 @@ void loadDefaultTimers() {
     }
   }
 
+  #if (USE_WIFI_MODULE == false)
   void publishStates() {
     //
     // publishes the entities states (the library skips the ones that did not change)
@@ -2472,12 +2496,13 @@ void loadDefaultTimers() {
     lastForecast = forecast;
     _publishTexts = false;
   }
+  #endif
 
   //
   // states (json)
   //
   // The message may be larger than the available memory: it is written twice, first in order to get the size and
-  // then directly to the MQTT client (nothing is stored)
+  // then directly to the MQTT client or to the wi-fi module (nothing is stored)
   //
   class CountingPrint : public Print {
     public:
@@ -2488,6 +2513,7 @@ void loadDefaultTimers() {
       }
   };
 
+  #if (USE_WIFI_MODULE == false)
   class MqttPrint : public Print {
     public:
       size_t write(uint8_t c) override {
@@ -2505,6 +2531,7 @@ void loadDefaultTimers() {
       uint8_t _buffer[64];
       byte _length = 0;
   };
+  #endif
 
   const __FlashStringHelper* onOff(bool value) {
     return (value ? F("on") : F("off"));
@@ -2585,6 +2612,7 @@ void loadDefaultTimers() {
     out.print(F("}}"));
   }
 
+  #if (USE_WIFI_MODULE == false)
   void sendStatesMessage() {
     //
     // pubishes states on MQTT topic
@@ -2598,6 +2626,7 @@ void loadDefaultTimers() {
     out.send();
     mqtt.endPublish();
   }
+  #endif
 
   bool synchronizeTime(const char* message) {
     //
@@ -2625,6 +2654,28 @@ void loadDefaultTimers() {
     #else
       return false;
     #endif
+  }
+
+  bool changeSetting(Setting setting, float value) {
+    //
+    // changes an alarm bound or the feeder turns (send "save" to keep it after a restart), returns false for
+    // refused values
+    //
+    const bool validTemperature = (value >= TEMP_MIN && value <= TEMP_MAX);
+    const bool validPh = (value >= PH_MIN && value <= PH_MAX);
+    if (setting == SETTING_TEMP_MAX && validTemperature && value > _temperatureMin)
+      _temperatureMax = value;
+    else if (setting == SETTING_TEMP_MIN && validTemperature && value < _temperatureMax)
+      _temperatureMin = value;
+    else if (setting == SETTING_PH_MAX && validPh && value > _phMin)
+      _phMax = value;
+    else if (setting == SETTING_PH_MIN && validPh && value < _phMax)
+      _phMin = value;
+    else if (setting == SETTING_FEEDER_TURNS && value >= 1 && value <= FEEDER_TURNS_MAX)
+      _feederTurns = (byte)value;
+    else
+      return false;
+    return true;
   }
 
   bool executeMqttCommand(char* command) {
@@ -2711,6 +2762,30 @@ void loadDefaultTimers() {
       return relay < RELAY_SIZE;
     }
 
+    if (strcmp_P(command, PSTR("time")) == 0)
+      // time: [dd] [MM] [yyyy] [hh] [mm] [ss]
+      return synchronizeTime(parameters);
+
+    if (strncmp_P(command, PSTR("set "), 4) == 0) {
+      // set [name]: [value]
+      char* end;
+      const float value = strtod(parameters, &end);
+      if (end == parameters || *end != '\0')
+        return false;
+      const char* name = command + 4;
+      if (strcmp_P(name, PSTR("temp max")) == 0)
+        return changeSetting(SETTING_TEMP_MAX, value);
+      if (strcmp_P(name, PSTR("temp min")) == 0)
+        return changeSetting(SETTING_TEMP_MIN, value);
+      if (strcmp_P(name, PSTR("ph max")) == 0)
+        return changeSetting(SETTING_PH_MAX, value);
+      if (strcmp_P(name, PSTR("ph min")) == 0)
+        return changeSetting(SETTING_PH_MIN, value);
+      if (strcmp_P(name, PSTR("feeder turns")) == 0)
+        return changeSetting(SETTING_FEEDER_TURNS, value);
+      return false;
+    }
+
     unsigned int id, hourOn, minuteOn, hourOff, minuteOff;
     if (strcmp_P(command, PSTR("add timer")) == 0) {
       // add timer: [hh] [mm] [hh] [mm] [relay]
@@ -2737,6 +2812,291 @@ void loadDefaultTimers() {
       return deleteTimer(id);
     return false;
   }
+
+  #if (USE_WIFI_MODULE == true)
+    //
+    // wi-fi module (ESP32, see "aquarioino_wifi.ino" and the docs)
+    //
+    // text lines: "[content]*[checksum]\n"
+    //  - sent: "v [name] [value]" (value or state), "a [id] [ok/invalid]" (answer to a command) and
+    //    "b [size]", "j [piece]"..., "e" (states json)
+    //  - received: "c [id] [command]"
+    //
+    // [IMPORTANT] never waits for the module: the aquarium should keep working without it
+    //
+    #define LINK_LINE_SIZE 64                      // maximum line size (the same of the serial port buffers)
+    #define LINK_CHECKSUM_SIZE 4                   // "*", two hexadecimal digits and "\n"
+    #define LINK_JSON_PIECE_SIZE 50
+    #define LINK_VALUES 24                         // see "writeLinkValue"
+    #define LINK_ALL_VALUES ((1UL << LINK_VALUES) - 1)
+
+    char _linkLine[LINK_LINE_SIZE];                // line that is being received
+    byte _linkLineLength = 0;
+    bool _linkDiscardLine = false;                 // line is too long
+    bool _linkStarted = false;                     // commands are accepted (see "LINK_STARTUP_TIME")
+    unsigned long _linkStartTime = 0;
+    uint16_t _linkLastCommand = 0;                 // last command executed (hash)...
+    int _linkLastCommandId = -1;
+    unsigned long _linkLastCommandTime = 0;        // ...when...
+    bool _linkLastCommandSuccess = false;          // ...and its result
+    bool _linkHasLastCommand = false;
+    int _linkAnswerId = -1;                        // command waiting for the answer (-1: none)
+    bool _linkStatesRequested = false;             // json should be sent
+    byte _linkNextValue = 0;
+    uint32_t _linkPendingValues = LINK_ALL_VALUES; // values that must be sent even if they did not change (one bit for each value)
+    uint16_t _linkSentValues[LINK_VALUES];         // last values sent (hash)
+    Task _linkRefreshTask = {LINK_REFRESH_TIME, 0, false};
+
+    uint8_t crc8(const char* text) {
+      // CRC-8 (polynomial 0x07)
+      uint8_t crc = 0;
+      while (*text) {
+        crc ^= (uint8_t)*text++;
+        for (byte i = 0; i < 8; i++)
+          crc = (crc & 0x80) ? (uint8_t)((crc << 1) ^ 0x07) : (uint8_t)(crc << 1);
+      }
+      return crc;
+    }
+
+    uint16_t linkHash(const char* text) {
+      uint16_t hash = 0;
+      while (*text)
+        hash = hash * 31 + (uint8_t)*text++;
+      return hash;
+    }
+
+    class LinkLine : public Print {
+      public:
+        char text[LINK_LINE_SIZE];
+        byte length;
+        LinkLine() { clear(); }
+        void clear() { length = 0; text[0] = '\0'; }
+        size_t write(uint8_t c) override {
+          if (length >= LINK_LINE_SIZE - 1 - LINK_CHECKSUM_SIZE)
+            return 0;
+          text[length++] = (char)c;
+          text[length] = '\0';
+          return 1;
+        }
+        using Print::write;
+        void send() {
+          // waits if the line does not fit on the serial buffer: see "trySend"
+          snprintf_P(text + length, LINK_CHECKSUM_SIZE + 1, PSTR("*%02X\n"), crc8(text));
+          Serial1.write(text, length + LINK_CHECKSUM_SIZE);
+          clear();
+        }
+        bool trySend() {
+          if (Serial1.availableForWrite() < length + LINK_CHECKSUM_SIZE)
+            return false;
+          send();
+          return true;
+        }
+    };
+
+    class LinkJsonPrint : public Print {
+      public:
+        size_t write(uint8_t c) override {
+          if (_line.length == 0)
+            _line.print(F("j "));
+          _line.write(c);
+          if (_line.length >= LINK_JSON_PIECE_SIZE + 2)
+            _line.send();
+          return 1;
+        }
+        void finish() {
+          if (_line.length > 0)
+            _line.send();
+        }
+      private:
+        LinkLine _line;
+    };
+
+    void setupHomeAssistant() {
+      Serial1.begin(LINK_BAUD_RATE);
+      _linkStarted = false;
+      _linkStartTime = millis();
+    }
+
+    void writeLinkMeasure(Print& out, const __FlashStringHelper* name, const measure& m, byte digits) {
+      out.print(name);
+      if (m.valid)
+        out.print(m.average, digits);
+      else
+        out.print('-');
+    }
+
+    void writeLinkState(Print& out, const __FlashStringHelper* name, bool state) {
+      out.print(name);
+      out.print(onOff(state));
+    }
+
+    void writeLinkNumber(Print& out, const __FlashStringHelper* name, float value) {
+      out.print(name);
+      out.print(value, 1);
+    }
+
+    void writeLinkValue(Print& out, byte index) {
+      //
+      // the names are also used by "aquarioino_wifi.ino"
+      //
+      out.print(F("v "));
+      switch (index) {
+        case 0: out.print(F("state ")); out.print(stateText()); break;
+        case 1: out.print(F("alarm ")); out.print(alarmText(getAlarm())); break;
+        case 2: out.print(F("forecast ")); out.print(forecastText(getForecast())); break;
+        case 3: writeLinkMeasure(out, F("temp "), _waterTemperature, 1); break;
+        case 4: writeLinkMeasure(out, F("ph "), _waterPh, 1); break;
+        case 5: writeLinkMeasure(out, F("air_temp "), _airTemperature, 1); break;
+        case 6: writeLinkMeasure(out, F("humidity "), _airHumidity, 0); break;
+        case 7: writeLinkMeasure(out, F("pressure "), _airPressure, 0); break;
+        case 8: writeLinkState(out, F("drain_low "), _drainLevel.low); break;
+        case 9: writeLinkState(out, F("sump_low "), _sumpLevel.low); break;
+        case 10: writeLinkState(out, F("light "), _relayOn[RELAY_LIGHTS]); break;
+        case 11: writeLinkState(out, F("filter "), _relayOn[RELAY_FILTER_UV]); break;
+        case 12: writeLinkState(out, F("heater "), _relayOn[RELAY_HEATER]); break;
+        case 13: writeLinkState(out, F("cooler "), _relayOn[RELAY_COOLER]); break;
+        case 14: writeLinkState(out, F("sump "), _relayOn[RELAY_SUMP]); break;
+        case 15: writeLinkState(out, F("repo "), _relayOn[RELAY_REPOSITION]); break;
+        case 16: writeLinkState(out, F("drain "), _relayOn[RELAY_DRAIN]); break;
+        case 17: writeLinkState(out, F("timers "), _timersEnabled); break;
+        case 18: writeLinkState(out, F("feeder "), _feedingTimersEnabled); break;
+        case 19: writeLinkNumber(out, F("temp_max "), _temperatureMax); break;
+        case 20: writeLinkNumber(out, F("temp_min "), _temperatureMin); break;
+        case 21: writeLinkNumber(out, F("ph_max "), _phMax); break;
+        case 22: writeLinkNumber(out, F("ph_min "), _phMin); break;
+        default: out.print(F("turns ")); out.print(_feederTurns); break;
+      }
+    }
+
+    void sendLinkValue() {
+      //
+      // checks the next value: it is sent if it changed (and all of them are sent from time to time)
+      //
+      if (_linkRefreshTask.due())
+        _linkPendingValues = LINK_ALL_VALUES;
+
+      LinkLine line;
+      writeLinkValue(line, _linkNextValue);
+      const uint16_t hash = linkHash(line.text);
+      if (bitRead(_linkPendingValues, _linkNextValue) || hash != _linkSentValues[_linkNextValue]) {
+        if (!line.trySend())
+          // buffer is full: tries again on the next loop
+          return;
+        _linkSentValues[_linkNextValue] = hash;
+        bitClear(_linkPendingValues, _linkNextValue);
+      }
+      _linkNextValue = (_linkNextValue + 1) % LINK_VALUES;
+    }
+
+    void sendStatesMessage() {
+      // sent later, after the answer of the command
+      _linkStatesRequested = true;
+    }
+
+    void sendLinkStates() {
+      //
+      // sends the states json: it is the only message that takes some time (~ 0.4 s with the default timers)
+      //
+      CountingPrint counter;
+      writeStates(counter);
+      LinkLine line;
+      line.print(F("b "));
+      line.print(counter.size);
+      line.send();
+      LinkJsonPrint out;
+      writeStates(out);
+      out.finish();
+      line.print('e');
+      line.send();
+    }
+
+    void executeLinkLine() {
+      //
+      // executes a received line: "c [id] [command]*[checksum]"
+      //
+      char* end = _linkLine + _linkLineLength - (LINK_CHECKSUM_SIZE - 1);
+      if (end <= _linkLine || *end != '*')
+        return;
+      *end = '\0';
+      char checksum[3];
+      snprintf_P(checksum, sizeof(checksum), PSTR("%02X"), crc8(_linkLine));
+      if (strcmp(checksum, end + 1) != 0 || _linkLine[0] != 'c' || _linkLine[1] != ' ' || !isdigit(_linkLine[2]))
+        return;
+
+      char* command;
+      const long id = strtol(_linkLine + 2, &command, 10);
+      if (*command != ' ' || id > 255)
+        return;
+      command++;
+
+      if (!_linkStarted)
+        // [IMPORTANT] maybe it was already executed before a restart: a pump should not be turned on again
+        return;
+
+      // the module repeats a command if the answer was lost: it should not be executed again ("feed", for example)
+      const uint16_t hash = linkHash(_linkLine);
+      const bool repeated = _linkHasLastCommand && id == _linkLastCommandId && hash == _linkLastCommand && millis() - _linkLastCommandTime < LINK_COMMAND_MEMORY_TIME;
+      if (!repeated) {
+        _linkLastCommand = hash;
+        _linkLastCommandId = (int)id;
+        _linkLastCommandTime = millis();
+        _linkHasLastCommand = true;
+        _linkLastCommandSuccess = executeMqttCommand(command);
+        #if (DEBUG_MODE == true)
+          Serial.print(F("wi-fi module command: "));
+          Serial.println(_linkLastCommandSuccess ? F("ok") : F("invalid"));
+        #endif
+      }
+      _linkAnswerId = (int)id;
+    }
+
+    void receiveLink() {
+      //
+      // reads the available bytes (up to the end of a line)
+      //
+      while (Serial1.available() > 0) {
+        const char c = (char)Serial1.read();
+        if (c == '\n') {
+          _linkLine[_linkLineLength] = '\0';
+          if (!_linkDiscardLine)
+            executeLinkLine();
+          _linkLineLength = 0;
+          _linkDiscardLine = false;
+          return;
+        }
+        if (_linkLineLength < LINK_LINE_SIZE - 1)
+          _linkLine[_linkLineLength++] = c;
+        else
+          _linkDiscardLine = true;
+      }
+    }
+
+    void handleNetwork() {
+      //
+      // exchanges messages with the wi-fi module (sends just one message on each main loop)
+      //
+      if (!_linkStarted && millis() - _linkStartTime >= LINK_STARTUP_TIME)
+        _linkStarted = true;
+      receiveLink();
+
+      // the json takes some time: it waits for the pumps that may flood the house
+      const bool canWait = !_relayOn[RELAY_DRAIN] && !_relayOn[RELAY_REPOSITION];
+      if (_linkAnswerId >= 0) {
+        LinkLine line;
+        line.print(F("a "));
+        line.print(_linkAnswerId);
+        line.print(_linkLastCommandSuccess ? F(" ok") : F(" invalid"));
+        if (line.trySend())
+          _linkAnswerId = -1;
+      }
+      else if (_linkStatesRequested && canWait) {
+        _linkStatesRequested = false;
+        sendLinkStates();
+      }
+      else
+        sendLinkValue();
+    }
+  #endif
 
 #endif
 

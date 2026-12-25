@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -23,6 +24,7 @@ typedef uint8_t byte;
 #define PROGMEM
 #define strcmp_P strcmp
 #define strstr_P strstr
+#define strncmp_P strncmp
 #define sscanf_P sscanf
 #define snprintf_P snprintf
 #define bitRead(value, bit) (((value) >> (bit)) & 0x01)
@@ -50,6 +52,12 @@ inline bool mockHasEthernet = true;
 inline int mockMaintain = 0;                       // result of the DHCP lease renewal
 inline int mockMaintainCalls = 0;
 inline bool mockHasBroker = true;
+inline int mockAvailabilityCalls = 0;
+inline bool mockAvailableOnConnect = false;       // availability when the library publishes the default states
+inline bool mockLastWill = false;
+inline std::string mockBroker;
+inline std::vector<std::string> mockSubscribed;
+inline bool mockAvailable = false;                // availability of the home assistant entities
 inline int mockFeederPulses = 0;                   // feeder relay activations
 inline int mockConnections = 0;                    // MQTT connection attempts
 inline std::vector<std::pair<std::string, std::string>> mockPublished;
@@ -92,6 +100,67 @@ class Print {
       return print(text);
     }
 };
+
+// serial port with the real buffers and speed
+class MockSerial {
+  public:
+    explicit MockSerial(size_t size) : _size(size) {}
+    std::string sent;                              // bytes sent by the sketch
+    std::function<void(uint8_t)> wire;             // connected device
+    bool stuck = false;                            // transmission buffer is always full
+    unsigned long baud = 0;
+    int rxPin = -1, txPin = -1;
+    void begin(unsigned long speed, int = 0, int rx = -1, int tx = -1) {
+      baud = speed;
+      rxPin = rx;
+      txPin = tx;
+      _bytesPerMs = baud / 10000.0;
+    }
+    void setRxBufferSize(size_t size) { _size = size; }
+    int availableForWrite() {
+      drain();
+      return stuck ? 0 : 63 - (int)ceil(_pending);
+    }
+    size_t write(uint8_t c) {
+      if (stuck)
+        abort();                                   // the sketch would wait forever
+      while (availableForWrite() < 1)
+        mockMillis++;
+      _pending++;
+      sent += (char)c;
+      if (wire)
+        wire(c);
+      return 1;
+    }
+    size_t write(const char* text, size_t length) {
+      for (size_t i = 0; i < length; i++)
+        write((uint8_t)text[i]);
+      return length;
+    }
+    int available() { return (int)_received.size(); }
+    int read() {
+      if (_received.empty())
+        return -1;
+      const uint8_t c = _received[0];
+      _received.erase(0, 1);
+      return c;
+    }
+    void receive(const std::string& text) {
+      for (char c : text)
+        if (_received.size() < _size)
+          _received += c;                          // bytes are lost if the sketch does not read them
+    }
+  private:
+    void drain() {
+      _pending = std::max(0.0, _pending - (mockMillis - _last) * _bytesPerMs);
+      _last = mockMillis;
+    }
+    std::string _received;
+    size_t _size;
+    double _pending = 0, _bytesPerMs = 1;
+    unsigned long _last = 0;
+};
+inline MockSerial Serial1(63);
 
 struct MockEeprom {
   uint8_t read(int address) { return mockEeprom[address]; }
@@ -210,7 +279,8 @@ class Adafruit_BMP085 {
 // network and home assistant
 //
 enum EthernetHardwareStatus { EthernetNoHardware, EthernetENC28J60 };
-class EthernetClient {
+class Client {};
+class EthernetClient : public Client {
   public:
     void setConnectionTimeout(uint16_t) {}
 };
@@ -232,34 +302,41 @@ class HADevice {
     void setSoftwareVersion(const char*) {}
     void setManufacturer(const char*) {}
     void enableSharedAvailability() {}
-    void enableLastWill() {}
-    void setAvailability(bool) {}
+    void enableLastWill() { mockLastWill = true; }
+    void setAvailability(bool available) {
+      mockAvailable = available;
+      mockAvailabilityCalls++;
+    }
 };
 
 class HAMqtt {
   public:
-    HAMqtt(EthernetClient&, HADevice&, uint8_t) {}
+    HAMqtt(Client&, HADevice&, uint8_t) {}
     void setDiscoveryPrefix(const char*) {}
     void setDataPrefix(const char*) {}
     void onMessage(void (*callback)(const char*, const uint8_t*, uint16_t)) { message = callback; }
     void onConnected(void (*callback)()) { _connected = callback; }
-    void begin(const char*, uint16_t, const char*, const char*) {}
+    void begin(const char* address, uint16_t, const char*, const char*) { mockBroker = address; }
     bool isConnected() { return _isConnected && mockHasBroker; }
     void loop() {
       if (isConnected())
         return;
       mockConnections++;
       _isConnected = mockHasBroker;
-      if (_isConnected)
+      if (_isConnected) {
+        mockSubscribed.clear();
         _connected();
+        mockAvailableOnConnect = mockAvailable;
+      }
     }
-    void subscribe(const char*) {}
+    void subscribe(const char* topic) { mockSubscribed.push_back(topic); }
     bool beginPublish(const char* topic, uint16_t size, bool = false) {
       mockPublished.push_back({topic, ""});
       _size = size;
       return true;
     }
     void writePayload(const uint8_t* data, uint16_t length) { mockPublished.back().second.append((const char*)data, length); }
+    void writePayload(const char* data, uint16_t length) { mockPublished.back().second.append(data, length); }
     bool endPublish() {
       // the size must be the announced one, or the MQTT stream is corrupted
       if (mockPublished.back().second.size() != _size)
@@ -291,9 +368,14 @@ template <typename T> class MockEntity {
     void setMin(float) {}
     void setMax(float) {}
     void setStep(float) {}
-    void setState(T value) { state = value; }
-    void setValue(T value) { state = value; }
+    bool setState(T value) {
+      state = value;
+      updates++;
+      return true;
+    }
+    bool setValue(T value) { return setState(value); }
     T state = T();
+    int updates = 0;
 };
 class HASensor : public MockEntity<std::string> { using MockEntity::MockEntity; };
 class HABinarySensor : public MockEntity<bool> { using MockEntity::MockEntity; };
@@ -301,7 +383,10 @@ class HASensorNumber : public HASensor {
   public:
     enum { PrecisionP0, PrecisionP1 };
     HASensorNumber(const char* id, int) : HASensor(id) {}
-    void setValue(float value) { state = value; }
+    bool setValue(float value) {
+      state = value;
+      return true;
+    }
     float state = 0;
 };
 class HASwitch : public MockEntity<bool> {

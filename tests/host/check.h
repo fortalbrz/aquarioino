@@ -1,4 +1,4 @@
-// Test helpers shared by the ESP8266 simulations
+// Test helpers shared by the simulations
 #pragma once
 #include <cstdio>
 
@@ -12,7 +12,7 @@ static const char* currentTest = "";
     } \
   } while (0)
 
-static bool on(int pin) { return mockPins[pin] == LOW; }
+[[maybe_unused]] static bool on(int pin) { return mockPins[pin] == LOW; }
 
 static void run(double seconds) {
   const unsigned long start = mockMillis;
@@ -20,12 +20,12 @@ static void run(double seconds) {
     loop();
 }
 
-static void command(const char* text) {
+[[maybe_unused]] static void command(const char* text) {
   mockCommands.push_back(text);
   run(0.5);
 }
 
-static void press(int pin) {
+[[maybe_unused]] static void press(int pin) {
   // the button bounces (an even number: without debounce the state would not change)
   for (int i = 0; i < 4; i++) {
     mockInterrupts[pin]();
@@ -34,7 +34,7 @@ static void press(int pin) {
   run(0.5);
 }
 
-static void longPress(int pin) {
+[[maybe_unused]] static void longPress(int pin) {
   // the contact also bounces when the button is released
   mockPins[pin] = LOW;
   mockInterrupts[pin]();
@@ -44,7 +44,7 @@ static void longPress(int pin) {
   run(0.5);
 }
 
-static bool published(const char* topic, const char* text) {
+[[maybe_unused]] static bool published(const char* topic, const char* text) {
   // checks the last message of the topic
   for (auto message = mockPublished.rbegin(); message != mockPublished.rend(); ++message)
     if (message->first == topic)
