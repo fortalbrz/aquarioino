@@ -278,6 +278,7 @@
 #define WATER_SENSOR_LOW_LEVEL_TIME 1000UL         // the sensor must report "low" for this long to be trusted (avoids false positives)
 #define WATER_SENSOR_HIGH_LEVEL_TIME 20000UL       // the sensor must report "ok" for this long to be trusted (also is the "water refill" margin)
 #define WATER_REPOSITION_MAX_TIME 300000UL         // maximum continuous run of the water reposition pump on evaporation refill (default: 5 min)
+#define WATER_REPOSITION_DAILY_MAX_TIME 600000UL   // maximum run of the water reposition pump on 24 hours, PWC not included (default: 10 min)
 #define PWC_DRAIN_MAX_TIME 1200000UL               // maximum continuous run of the drain pump (default: 20 min)
 #define PWC_SUMP_MAX_TIME 300000UL                 // PWC: maximum time to empty the sump into the aquarium (default: 5 min)
 #define PWC_REFILL_MAX_TIME 1800000UL              // PWC: maximum time to refill with fresh water (default: 30 min)
@@ -446,7 +447,7 @@
 #define DEFAULT_ALARM_BOUND_PH_MIN 7.5
 // accepted range for the alarm bounds
 #define TEMP_MIN 10
-#define TEMP_MAX 45
+#define TEMP_MAX 32
 #define PH_MIN 3
 #define PH_MAX 12
 // timers start/end hours
@@ -541,6 +542,36 @@ struct Task {
   }
 };
 
+// how long a pump was running on the last 24 hours (it does not need a clock)
+#define DAILY_USE_SIZE 25                          // one position for each hour, and the current one
+struct DailyUse {
+  unsigned long hours[DAILY_USE_SIZE];             // in miliseconds
+  byte current;
+  unsigned long hourStart;
+  unsigned long last;
+  void update(bool running) {
+    const unsigned long now = millis();
+    if (running)
+      hours[current] += now - last;
+    last = now;
+    while (now - hourStart >= 3600000UL) {
+      hourStart += 3600000UL;
+      current = (current + 1) % DAILY_USE_SIZE;
+      hours[current] = 0;
+    }
+  }
+  unsigned long total() const {
+    unsigned long sum = 0;
+    for (byte i = 0; i < DAILY_USE_SIZE; i++)
+      sum += hours[i];
+    return sum;
+  }
+  void set(unsigned long value) {
+    memset(hours, 0, sizeof(hours));
+    hours[current] = value;
+  }
+};
+
 // water level sensor (debounced)
 struct WaterLevel {
   byte pin;
@@ -599,6 +630,7 @@ void updateWaterLevel(WaterLevel& level);
 bool isPressed(Button& button);
 void setOverride(byte relay, bool state);
 void clearOverrides();
+void releasePump(byte relay);
 void setMode(Mode mode);
 void restart();
 void startPwc();
@@ -697,6 +729,7 @@ bool _automaticOn[RELAY_SIZE];                          // state wanted by the a
 Override _overrides[RELAY_SIZE];                        // user commands
 unsigned long _relayOnSince[RELAY_SIZE];
 bool _pumpBlocked[RELAY_SIZE];                          // pump exceeded its maximum time: blocked until "restart" (even after a power loss)
+DailyUse _refillUse;                                    // evaporation refill
 volatile bool _loopAlive = true;                        // main loop is running (see "checkHeartbeat")
 volatile bool _loopFrozen = false;                      // main loop was frozen: pumps and heater were turned off
 bool _tooHot = false;
@@ -914,8 +947,8 @@ void restart() {
   // back to normal operation: acknowledges all failures
   //
   for (byte i = 0; i < RELAY_SIZE; i++)
-    _pumpBlocked[i] = false;
-  saveBlockedPumps();
+    if (_pumpBlocked[i])
+      releasePump(i);
   _pwcFailed = false;
   _automaticOn[RELAY_LIGHTS] = true;
   _page = PAGE_DATETIME;
@@ -1022,10 +1055,19 @@ void setOverride(byte relay, bool state) {
 
   if (state && _pumpBlocked[relay]) {
     // user is aware: gives one more chance for a blocked pump
-    _pumpBlocked[relay] = false;
-    saveBlockedPumps();
+    releasePump(relay);
   }
   _overrides[relay] = (state ? OVERRIDE_ON : OVERRIDE_OFF);
+}
+
+void releasePump(byte relay) {
+  //
+  // releases a blocked pump, that also gets a new daily limit
+  //
+  _pumpBlocked[relay] = false;
+  if (relay == RELAY_REPOSITION)
+    _refillUse.set(0);
+  saveBlockedPumps();
 }
 
 void clearOverrides() {
@@ -1040,6 +1082,7 @@ void controlRelays() {
   bool wanted[RELAY_SIZE];
   if (_loopFrozen)
     recoverFromFreeze();
+  _refillUse.update(_relayOn[RELAY_REPOSITION] && _mode != MODE_PWC);
   automaticStates(wanted);
 
   for (byte i = 0; i < RELAY_SIZE; i++) {
@@ -1121,7 +1164,10 @@ void applySafetyRules(bool* wanted) {
     if (pump == RELAY_REPOSITION)
       limit = (_mode == MODE_PWC ? PWC_REFILL_MAX_TIME : WATER_REPOSITION_MAX_TIME);
 
-    if (_relayOn[pump] && wanted[pump] && millis() - _relayOnSince[pump] > limit) {
+    const bool timeout = (_relayOn[pump] && millis() - _relayOnSince[pump] > limit);
+    // an oscillating sensor (or a leak) never reaches the limit above
+    const bool dailyTimeout = (pump == RELAY_REPOSITION && _mode != MODE_PWC && _refillUse.total() >= WATER_REPOSITION_DAILY_MAX_TIME);
+    if (wanted[pump] && (timeout || dailyTimeout)) {
       _pumpBlocked[pump] = true;
       saveBlockedPumps();
       _overrides[pump] = OVERRIDE_NONE;

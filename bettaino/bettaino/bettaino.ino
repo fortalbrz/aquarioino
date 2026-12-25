@@ -238,6 +238,7 @@
 #define WATER_SENSOR_LOW_LEVEL_TIME 1000              // waiting time ensures "low water level": avoids false positives, in miliseconds (default: 1s)
 #define WATER_SENSOR_HIGH_LEVEL_TIME 20000            // waiting time  to ensure some margin to the "water refill", in miliseconds (default: 20 s)
 #define WATER_REPOSITION_MAX_TIME 300000UL            // maximum run of the water reposition pump (avoids floods if the sensor fails), in miliseconds (default: 5 min)
+#define WATER_REPOSITION_DAILY_MAX_TIME 600000UL      // maximum run of the water reposition pump on 24 hours, in miliseconds (default: 10 min)
 #define MQTT_RETRY_TIME 15000                         // elapsed time between MQTT connection attempts, in miliseconds
 #define MQTT_CONNECT_TIMEOUT 2000                     // maximum time waiting for the MQTT broker, in miliseconds
 #define LOOP_TIME 200                                 // water level checking time, in miliseconds
@@ -298,9 +299,40 @@
 WiFiClient espClient;
 PubSubClient MQTT(espClient);
 
+// how long a pump was running on the last 24 hours (it does not need a clock)
+#define DAILY_USE_SIZE 25                          // one position for each hour, and the current one
+struct DailyUse {
+  unsigned long hours[DAILY_USE_SIZE];             // in miliseconds
+  byte current;
+  unsigned long hourStart;
+  unsigned long last;
+  void update(bool running) {
+    const unsigned long now = millis();
+    if (running)
+      hours[current] += now - last;
+    last = now;
+    while (now - hourStart >= 3600000UL) {
+      hourStart += 3600000UL;
+      current = (current + 1) % DAILY_USE_SIZE;
+      hours[current] = 0;
+    }
+  }
+  unsigned long total() const {
+    unsigned long sum = 0;
+    for (byte i = 0; i < DAILY_USE_SIZE; i++)
+      sum += hours[i];
+    return sum;
+  }
+  void set(unsigned long value) {
+    memset(hours, 0, sizeof(hours));
+    hours[current] = value;
+  }
+};
+
 //
 // internal states (globals)
 //
+DailyUse _refillUse;           // water reposition pump
 bool _lightOn = false;         // fish tank light is on
 bool _sumpOn = false;          // fish tank sump pump is on
 bool _repoOn = false;          // water reposition pump is turned on
@@ -740,16 +772,23 @@ void updatePumps() {
   // sump pump is off (protection) and water reposition pump is on (refill) while the water level is low
   //
   const bool lowWaterLevel = (_state == 0x02 || _state == 0x03);
+  bool refilled = (_state == 0x00 && millis() - _stateTime > WATER_SENSOR_HIGH_LEVEL_TIME);
   if (_lowWaterLevel != lowWaterLevel) {
     _lowWaterLevel = lowWaterLevel;
     _statesChanged = true;
     if (!lowWaterLevel)
-      // refilled: releases the pump
-      blockRepositionPump(false);
+      refilled = true;
   }
-  else if (_state == 0x00 && millis() - _stateTime > WATER_SENSOR_HIGH_LEVEL_TIME)
-    // refilled while it was turned off
+  _refillUse.update(_repoOn);
+  const bool dailyTimeout = (_refillUse.total() >= WATER_REPOSITION_DAILY_MAX_TIME);
+  if (refilled && !dailyTimeout)
+    // releases the pump
     blockRepositionPump(false);
+  if (_repoOn && dailyTimeout) {
+    // oscillating sensor (or a leak): never reaches the maximum time of a single run
+    blockRepositionPump(true);
+    setRelay(RELAY_WATER_REPOSITION_PUMP_PIN, false);
+  }
 
   if (!_relaysDebug) {
     setRelay(RELAY_SUMP_PUMP_PIN, _sumpEnabled && !lowWaterLevel);
@@ -921,7 +960,9 @@ void onMessage(char* topic, byte* payload, unsigned int length) {
 
   } else if (strcmp(msg, MQTT_COMMAND_REPO_PUMP_ON) == 0) {
     _repoEnabled = true;
-    // also releases a blocked pump
+    // also releases a blocked pump, that gets a new daily limit
+    if (_repoBlocked)
+      _refillUse.set(0);
     _repoBlocked = false;
     saveConfig();
 
@@ -1249,6 +1290,9 @@ void loadConfig() {
     _repoEnabled = (bitRead(states, 1) == 1);
     _alarmEnabled = (bitRead(states, 2) == 1);
     _repoBlocked = (bitRead(states, 3) == 1);
+    if (bitRead(states, 4) == 1)
+      // blocked by the daily limit: a power loss does not give a new one
+      _refillUse.set(WATER_REPOSITION_DAILY_MAX_TIME);
   } else
     // previous data not found: saves default values
     saveConfig();
@@ -1273,6 +1317,7 @@ void saveConfig() {
   bitWrite(states, 1, _repoEnabled);
   bitWrite(states, 2, _alarmEnabled);
   bitWrite(states, 3, _repoBlocked);
+  bitWrite(states, 4, _repoBlocked && _refillUse.total() >= WATER_REPOSITION_DAILY_MAX_TIME);
 
   // remark: "commit" does nothing if there are no changes
   EEPROM.write(0, EEPROM_CRC);

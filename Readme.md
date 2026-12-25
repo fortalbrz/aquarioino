@@ -25,7 +25,7 @@
 
   1. **Move the heater relay wire (*In* pin) from pin 20 to pin 22 before flashing.** Pin 20 is the I2C data line (*SDA*) used by the clock and by the barometer: the heater relay was switching at each reading.
   2. Install the "EthernetENC" library (see [flashing the code](#flashing-the-code)).
-  3. Measure how long your pumps need to work and adjust the [time limits](#safety).
+  3. [Measure how long your pumps need](#measuring-your-pumps) and adjust the time limits.
   4. [Calibrate](#ph-calibration) the pH sensor.
   5. The feeder now really follows its default timers (07:00, 12:00 and 18:00): change them if needed.
   6. Saved configurations (EEPROM) of older versions are ignored: timers and alarm bounds start with the default values.
@@ -247,11 +247,21 @@ These rules are always on, and neither the timers nor home assistant can overrid
 
 **[IMPORTANT]** the default time limits do not know the size of your aquarium. Measure how long each pump needs and set WATER_REPOSITION_MAX_TIME, PWC_DRAIN_MAX_TIME, PWC_SUMP_MAX_TIME and PWC_REFILL_MAX_TIME just above it: e.g., a 300 L/h pump moves 25 L in 5 minutes. For the same reason, a water container that is not larger than what your floor can tolerate is always a good idea.
 
-**[IMPORTANT]** the time limit is counted for each run, not for the whole day. A sensor that keeps changing between "low" and "ok" (or a real leak) starts a new run each time, and the pump is never blocked. The size of the water container is what really limits the damage: keep it small.
+**[IMPORTANT]** the "water reposition" pump also has a daily limit: WATER_REPOSITION_DAILY_MAX_TIME (default: 10 minutes on 24 hours, e.g., 50 L for a 300 L/h pump). It covers a sensor that keeps changing between "low" and "ok", or a real leak, that never reach the limit of a single run. Then the pump is blocked until "restart". The PWC is not included, and the count starts again after a power loss (a blocked pump keeps blocked). A small water container is still the best protection.
 
 **remark**: the "water reposition" pump relay uses the pin 13, that is also the builtin led: the arduino bootloader blinks it for a moment at each power on / reset, before the sketch starts. If that is a problem, move it to any free pin (RELAY_WATER_REPOSITION_PUMP_PIN).
 
 **remark**: the PWC refill ends when the "sump" sensor detects water again (or at its time limit). If that is below your usual water level, moves the sensor up or completes the water by hand.
+
+### Measuring your pumps
+
+Do it once, with someone near the tank all the time and a hand on the power plug:
+
+  1. **evaporation refill**: takes water out of the sump until its sensor is low. The pump starts by itself: measure the time until it stops (there are 20 s of margin after the sensor is ok). Sets **WATER_REPOSITION_MAX_TIME** ~30% above it.
+  2. **daily refill**: writes down how many times it runs on a normal day. Sets **WATER_REPOSITION_DAILY_MAX_TIME** as about twice the usual total, but never less than a single run.
+  3. **PWC**: starts it ("pwc") and measures each step shown on the LCD: drain, empty sump and refill. Sets **PWC_DRAIN_MAX_TIME**, **PWC_SUMP_MAX_TIME** and **PWC_REFILL_MAX_TIME** ~30% above them.
+
+If a pump is blocked before the end ("pump timeout" or "pwc failed" alarm), its limit is too short: use "restart", raise that limit and try again. All values are in miliseconds (1 minute = 60000).
 
 ### Who controls the relays?
 
@@ -284,7 +294,8 @@ Most of the flags work with their default values. Before uploading the sketch, c
 #define USE_ETHERNET_ENC28J60 true           // false for W5100 / W5500 modules
 
 // water safety: measure your pumps! (in miliseconds)
-#define WATER_REPOSITION_MAX_TIME 300000UL   // evaporation refill
+#define WATER_REPOSITION_MAX_TIME 300000UL   // evaporation refill (each run)
+#define WATER_REPOSITION_DAILY_MAX_TIME 600000UL // evaporation refill (24 hours)
 #define PWC_DRAIN_MAX_TIME 1200000UL         // PWC: drain
 #define PWC_SUMP_MAX_TIME 300000UL           // PWC: empty the sump
 #define PWC_REFILL_MAX_TIME 1800000UL        // PWC: refill
@@ -338,6 +349,7 @@ Most of the flags work with their default values. Before uploading the sketch, c
 | WATER_SENSOR_LOW_LEVEL_TIME          | 1000               | the water level sensor must report "low" for this long to be trusted (in miliseconds)                                                     |
 | WATER_SENSOR_HIGH_LEVEL_TIME         | 20000              | the water level sensor must report "ok" for this long to be trusted (in miliseconds), i.e., the refill margin                             |
 | WATER_REPOSITION_MAX_TIME            | 300000             | maximum run of the "water reposition" pump on evaporation refill (default: 5 min) - see [safety](#safety)                                 |
+| WATER_REPOSITION_DAILY_MAX_TIME      | 600000             | maximum run of the "water reposition" pump on 24 hours, PWC not included (default: 10 min) - see [safety](#safety)                        |
 | PWC_DRAIN_MAX_TIME                   | 1200000            | maximum run of the "drain" pump (default: 20 min) - see [safety](#safety)                                                                 |
 | PWC_SUMP_MAX_TIME                    | 300000             | PWC: maximum time to empty the sump (default: 5 min)                                                                                      |
 | PWC_REFILL_MAX_TIME                  | 1800000            | PWC: maximum run of the "water reposition" pump (default: 30 min) - see [safety](#safety)                                                 |
@@ -415,6 +427,8 @@ The solution will be discoverable as MQTT device with:
 
 
 ## MQTT configurations (numbers)
+
+Temperatures are accepted from 10 to 32 celsius (TEMP_MIN and TEMP_MAX) and pH from 3 to 12.
 
 | Name                 | uid                               | description                            |
 |----------------------|-----------------------------------|----------------------------------------|

@@ -34,7 +34,7 @@ This routine uses a water level sensor to refill the fisk tank with clean water 
 
 **[IMPORTANT]** the "water reposition" pump never runs longer than **WATER_REPOSITION_MAX_TIME** (default: 5 minutes): if the sensor fails, or the container is empty, the pump is blocked (and the alarm sounds) until the water level is ok or the command "*repo enable*" is received. Measure how long your pump needs and set the limit just above it! A power loss does not release the pump.
 
-**[IMPORTANT]** the time limit is counted for each run, not for the whole day. A sensor that keeps changing between "low" and "ok" (or a real leak) starts a new run each time, and the pump is never blocked. The size of the water container is what really limits the damage: keep it small.
+**[IMPORTANT]** the "water reposition" pump also has a daily limit: WATER_REPOSITION_DAILY_MAX_TIME (default: 10 minutes on 24 hours, e.g., 50 L for a 300 L/h pump). It covers a sensor that keeps changing between "low" and "ok", or a real leak, that never reach the limit of a single run. Then the pump is blocked until the command "*repo enable*", or until the water level is ok and the last 24 hours are below the limit. A small water container is still the best protection.
 
 Buttons, pumps and alarm keep working without Wi-fi or MQTT broker.
 
@@ -438,6 +438,7 @@ data:
 | WATER_SENSOR_LOW_LEVEL_TIME | 1000    | the sensor must report "low" for this long to be trusted, in miliseconds                      |
 | WATER_SENSOR_HIGH_LEVEL_TIME | 20000   | the sensor must report "ok" for this long (refill margin), in miliseconds                     |
 | LOOP_TIME                  | 200     | period of the water level checking, in miliseconds                                            |
+| WATER_REPOSITION_DAILY_MAX_TIME | 600000  | maximum run of the water reposition pump on 24 hours, in miliseconds (10 min)                 |
 | DEBUG_MODE                 | false   | true to debug on serial monitor (debug), false otherwise                                      |
 | WIRING_TEST_MODE           | false   | enables/disables a wiring test routine                                                        |
 | PLAY_TUNES                 | true    | enables play music themes                                                                     |

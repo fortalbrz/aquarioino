@@ -12,6 +12,7 @@ static void waterLow(bool low) { mockAnalog = low ? 3 : 1000; }
 
 static void reboot() {
   // resets RAM contents (just what matters), but not the EEPROM
+  _refillUse.set(0);
   _lightOn = _sumpOn = _repoOn = _repoBlocked = _lowWaterLevel = _relaysDebug = _feeding = false;
   _sensorEnabled = _sumpEnabled = _repoEnabled = _alarmEnabled = true;
   _state = 0;
@@ -155,6 +156,54 @@ static void testBlockSurvivesPowerLoss() {
   CHECK(on(REPO));
 }
 
+static double oscillate(double seconds) {
+  // broken sensor (or a leak): the level keeps changing. Returns how long the refill pump was on
+  double pumpTime = 0;
+  for (double time = 0; time < seconds; time++) {
+    waterLow(fmod(time, 85) < 60);
+    run(1);
+    pumpTime += on(REPO);
+  }
+  return pumpTime;
+}
+
+static void testDailyLimit() {
+  begin("refill pump has a daily limit (oscillating sensor)");
+  const double limit = WATER_REPOSITION_DAILY_MAX_TIME / 1000.0;
+  const double pumpTime = oscillate(3600);
+  CHECK(pumpTime > limit - 10 && pumpTime < limit + 10);
+  CHECK(published(STATUS, "\"repo_fail\":\"on\""));
+  reboot();
+  CHECK(oscillate(3600) == 0);                     // a power loss does not release it
+  command("repo enable");
+  CHECK(oscillate(600) > 300);
+
+  begin("daily limit is released after 24 hours with the water level ok");
+  oscillate(3600);
+  waterLow(false);
+  run(20 * 3600);
+  CHECK(published(STATUS, "\"repo_fail\":\"on\""));
+  run(6 * 3600);
+  CHECK(published(STATUS, "\"repo_fail\":\"off\""));
+  waterLow(true);
+  run(5);
+  CHECK(on(REPO));
+}
+
+static void testDailyLimitOnDebug() {
+  begin("daily limit is also checked while the relays are being tested");
+  double pumpTime = 0;
+  for (int i = 0; i < 20; i++) {
+    command("relays on");
+    for (int second = 0; second < 60; second++) {
+      run(1);
+      pumpTime += on(REPO);
+    }
+    command("relays off");
+  }
+  CHECK(pumpTime < WATER_REPOSITION_DAILY_MAX_TIME / 1000.0 + 20);
+}
+
 static void testLongPress() {
   begin("a long press acts just once");
   longPress(PUSH_BUTTON_LIGHT_PIN);
@@ -222,6 +271,8 @@ int main() {
   testLongestMessage();
   testDebugCommands();
   testBlockSurvivesPowerLoss();
+  testDailyLimit();
+  testDailyLimitOnDebug();
   testLongPress();
   testEmergency();
   testFeeder();

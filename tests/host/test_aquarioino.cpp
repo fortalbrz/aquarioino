@@ -66,6 +66,7 @@ static void reboot() {
     _relayOn[i] = _pumpBlocked[i] = false;
   _mode = MODE_RUNNING;
   _pwcFailed = false;
+  _refillUse.set(0);
   _drainLevel = {DRAIN_WATER_LOW_LEVEL_SENSOR_PIN, false, false, 0};
   _sumpLevel = {SUMP_WATER_LOW_LEVEL_SENSOR_PIN, false, false, 0};
   _waterTemperature = measure();
@@ -393,6 +394,43 @@ static void testBlockSurvivesPowerLoss() {
   CHECK(on(RELAY_WATER_REPOSITION_PUMP_PIN));      // released before the power loss
 }
 
+static double oscillate(double seconds) {
+  // broken sensor (or a leak): the level keeps changing. Returns how long the refill pump was on
+  double pumpTime = 0;
+  for (double time = 0; time < seconds; time++) {
+    mockPins[SUMP_WATER_LOW_LEVEL_SENSOR_PIN] = (fmod(time, 85) < 60 ? LOW : HIGH);
+    run(1);
+    pumpTime += on(RELAY_WATER_REPOSITION_PUMP_PIN);
+  }
+  return pumpTime;
+}
+
+static void testDailyLimit() {
+  begin("refill pump has a daily limit (oscillating sensor)");
+  const double limit = WATER_REPOSITION_DAILY_MAX_TIME / 1000.0;
+  const double pumpTime = oscillate(3600);
+  CHECK(pumpTime > limit - 10 && pumpTime < limit + 10);
+  CHECK(sensorAlarm.state == "pump timeout");
+  CHECK(oscillate(26 * 3600) == 0);                // keeps blocked until "restart"
+  command("restart");
+  CHECK(oscillate(600) > 300);
+
+  begin("daily limit: a normal refill each day is never blocked");
+  for (int day = 0; day < 10; day++) {
+    mockPins[SUMP_WATER_LOW_LEVEL_SENSOR_PIN] = LOW;
+    run(limit / 2 - 30);
+    mockPins[SUMP_WATER_LOW_LEVEL_SENSOR_PIN] = HIGH;
+    run(24 * 3600);
+  }
+  CHECK(sensorAlarm.state == "ok");
+
+  begin("daily limit does not include the partial water change");
+  water.enabled = true;
+  command("pwc");
+  run(1800);
+  CHECK(_mode == MODE_RUNNING && !_pwcFailed && _refillUse.total() < 60000);
+}
+
 static void testFrozenLoop() {
   begin("frozen main loop: pumps and heater are turned off by the timer interruption");
   water.enabled = true;
@@ -452,7 +490,7 @@ static void testClockFailure() {
 
 static void testInvalidBounds() {
   begin("alarm bounds out of range are ignored");
-  for (float value : {100.0f, -5.0f, NAN}) {
+  for (float value : {100.0f, 32.5f, 2.0f, -5.0f, NAN}) {
     lblTemperatureMax.command(HANumeric(value), &lblTemperatureMax);
     lblTemperatureMin.command(HANumeric(value), &lblTemperatureMin);
     lblPhMax.command(HANumeric(value), &lblPhMax);
@@ -597,6 +635,7 @@ int main() {
   testManualDrain();
   testPwcRefused();
   testBlockSurvivesPowerLoss();
+  testDailyLimit();
   testFrozenLoop();
   testDhcpFailure();
   testClockFailure();
