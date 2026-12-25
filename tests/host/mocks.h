@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -93,6 +94,60 @@ class Print {
       return print(text);
     }
 };
+
+// serial port with the real buffers and speed
+class MockSerial {
+  public:
+    explicit MockSerial(size_t size) : _size(size) {}
+    std::string sent;                              // bytes sent by the sketch
+    std::function<void(uint8_t)> wire;             // connected device
+    bool stuck = false;                            // transmission buffer is always full
+    void begin(unsigned long baud, int = 0, int = 0, int = 0) { _bytesPerMs = baud / 10000.0; }
+    void setRxBufferSize(size_t size) { _size = size; }
+    int availableForWrite() {
+      drain();
+      return stuck ? 0 : 63 - (int)ceil(_pending);
+    }
+    size_t write(uint8_t c) {
+      if (stuck)
+        abort();                                   // the sketch would wait forever
+      while (availableForWrite() < 1)
+        mockMillis++;
+      _pending++;
+      sent += (char)c;
+      if (wire)
+        wire(c);
+      return 1;
+    }
+    size_t write(const char* text, size_t length) {
+      for (size_t i = 0; i < length; i++)
+        write((uint8_t)text[i]);
+      return length;
+    }
+    int available() { return (int)_received.size(); }
+    int read() {
+      if (_received.empty())
+        return -1;
+      const uint8_t c = _received[0];
+      _received.erase(0, 1);
+      return c;
+    }
+    void receive(const std::string& text) {
+      for (char c : text)
+        if (_received.size() < _size)
+          _received += c;                          // bytes are lost if the sketch does not read them
+    }
+  private:
+    void drain() {
+      _pending = std::max(0.0, _pending - (mockMillis - _last) * _bytesPerMs);
+      _last = mockMillis;
+    }
+    std::string _received;
+    size_t _size;
+    double _pending = 0, _bytesPerMs = 1;
+    unsigned long _last = 0;
+};
+inline MockSerial Serial1(63);
 
 struct MockEeprom {
   uint8_t read(int address) { return mockEeprom[address]; }
