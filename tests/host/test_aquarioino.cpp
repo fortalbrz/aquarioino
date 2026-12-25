@@ -369,6 +369,17 @@ static void testPwcRefused() {
   run(1);
   CHECK(_mode == MODE_PWC && on(RELAY_DRAIN_PUMP_PIN));
 
+  for (int pin : {SUMP_WATER_LOW_LEVEL_SENSOR_PIN, DRAIN_WATER_LOW_LEVEL_SENSOR_PIN}) {
+    begin("PWC does not start right after a power on, before a low level is confirmed");
+    mockPins[pin] = LOW;
+    reboot();
+    loop();
+    startPwc();
+    CHECK(_mode == MODE_RUNNING && _pwcFailed);
+    run(5);
+    CHECK(_mode == MODE_RUNNING && !on(RELAY_DRAIN_PUMP_PIN));
+  }
+
   begin("PWC fails if the sump pump is broken and the aquarium is still low");
   mockPins[DRAIN_WATER_LOW_LEVEL_SENSOR_PIN] = HIGH;
   command("pwc");

@@ -962,7 +962,10 @@ void startPwc() {
   #if (USE_RELAYS == true && USE_WATER_LEVEL_SENSORS == true)
     if (_mode == MODE_PWC)
       return;
-    if (_drainLevel.low || _sumpLevel.low || _pumpBlocked[RELAY_DRAIN] || _pumpBlocked[RELAY_REPOSITION]) {
+    // the levels are only confirmed some time after a power on: also reads the sensors right now
+    const bool drainLow = _drainLevel.low || digitalRead(DRAIN_WATER_LOW_LEVEL_SENSOR_PIN) == LOW;
+    const bool sumpLow = _sumpLevel.low || digitalRead(SUMP_WATER_LOW_LEVEL_SENSOR_PIN) == LOW;
+    if (drainLow || sumpLow || _pumpBlocked[RELAY_DRAIN] || _pumpBlocked[RELAY_REPOSITION]) {
       // [IMPORTANT] a broken sensor also reports "low": the PWC would skip the drain and refill a full aquarium.
       // A blocked pump must be acknowledged before ("restart")
       _pwcFailed = true;
