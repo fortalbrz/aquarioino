@@ -14,7 +14,7 @@
 
 - `USE_WIFI_MODULE` is `false` by default; LAN pins, wiring and behaviour do not change.
 - Safety values do not change. The Mega never waits for the ESP32.
-- Wi-fi pins: lights 33, UV filter 34, Serial1 on 18 (TX) and 19 (RX), 57600 baud. ESP32: RX GPIO 16, TX GPIO 17.
+- Wi-fi pins: lights 33, UV filter 34, Serial1 on 18 (TX) and 19 (RX), 38400 baud. ESP32: RX GPIO 16, TX GPIO 17.
 - Same device id (F024AFE632A4), entity ids and topics of the LAN way.
 - Lines: `<content>*<crc8, 2 hex digits>\n`, CRC-8 polynomial 0x07, initial value 0. Maximum of 63 characters, line end included.
 - Placeholders only for network names and passwords. No upload, no serial port, no MQTT publish.
@@ -26,7 +26,7 @@
 - ESP32 -> Mega: `c <id> <text>`, id 0 to 255, text up to 52 characters.
 - Value names: `state alarm forecast temp ph air_temp humidity pressure drain_low sump_low light filter heater cooler sump repo drain timers feeder temp_max temp_min ph_max ph_min turns`.
 - The Mega forgets the last id after 10 s, so a restarted ESP32 can reuse it.
-- The ESP32 queues up to 8 commands. Each one is discarded after 3 attempts of 1 s, or 5 s after its arrival.
+- The ESP32 queues up to 32 commands. Each one is discarded after 3 attempts of 1 s, or 5 s after its arrival.
 
 ## Review Focus
 
@@ -81,4 +81,4 @@
 
 ### Task 5: independent review
 
-- [ ] A fresh reviewer reads the whole branch; confirmed findings are fixed, each one with a test
+- [x] A fresh reviewer reads the whole branch; confirmed findings are fixed, each one with a test

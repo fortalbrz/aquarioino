@@ -71,9 +71,26 @@ def simulate(test: str, mocks: str, sketches: list[str], flags: dict[str, str]) 
     return result.returncode == 0 and (test not in JSON_TESTS or messages == 1)
 
 
+def entities(sketch: str) -> set[str]:
+    """Returns the home assistant declarations of a sketch (device id, entities, names and limits)."""
+    source = (ROOT / sketch).read_text(encoding="utf-8")
+    lines = [line.split("//")[0].strip() for line in source.splitlines()]
+    pattern = r"(byte _mac|HA\w+ \w+\(|setup(Sensor|Switch|Button|Number)\(\w+, \"|\w+\.set(Name|DeviceClass)\(\"|#define (NUMBER_STEP|TEMP_|PH_M|FEEDER_TURNS_MAX|LINK_BAUD_RATE|MQTT_\w+_TOPIC))"
+    return {re.sub(r"\s+", " ", line) for line in lines if re.match(pattern, line)}
+
+
+def same_entities() -> bool:
+    """Checks if the LAN and wi-fi versions have the same entities: automations should not notice the difference."""
+    lan, wifi = entities(AQUARIOINO), entities(WIFI_MODULE)
+    print(f"\nentities of LAN and wi-fi: {len(lan)}")
+    for line in sorted(lan ^ wifi):
+        print(f"  FAIL only on {'LAN' if line in lan else 'wi-fi'}: {line}")
+    return lan == wifi and len(lan) > 60
+
+
 def main() -> int:
     """Runs all simulations and returns the exit code."""
-    results = [simulate(*simulation) for simulation in SIMULATIONS]
+    results = [same_entities(), *(simulate(*simulation) for simulation in SIMULATIONS)]
     return 0 if all(results) else 1
 
 

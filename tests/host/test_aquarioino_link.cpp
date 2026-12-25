@@ -132,6 +132,15 @@ static void testCommands() {
   CHECK(!on(RELAY_LIGHTS_PIN));                            // same id, but another command
   sendLine("c 12 turn on: light");
 
+  begin("commands with the same hash");
+  CHECK(linkHash("c 60 turn on: cooler") == linkHash("c 61 relays on"));
+  sendLine("c 59 turn off: heater");
+  sendLine("c 60 turn on: cooler");
+  CHECK(!on(RELAY_HEATER_PIN));
+  sendLine("c 61 relays on");
+  CHECK(on(RELAY_HEATER_PIN) && answers.back() == "a 61 ok");
+  sendLine("c 62 restart");
+
   begin("the longest line fits");
   sendLine("c 255 " + std::string(52, 'x'));
   CHECK(answers == std::vector<std::string>{"a 255 invalid"});
@@ -176,6 +185,18 @@ static void testJson() {
   CHECK(!json.empty() && json.size() == jsonSize);
   // validated by "run.py"
   printf("JSON %s\n", json.c_str());
+
+  begin("states message waits for the pumps that may flood");
+  setOverride(RELAY_DRAIN, true);
+  go(0.5);
+  json = "";
+  sendLine("c 31 states");
+  go(5);
+  CHECK(on(RELAY_DRAIN_PUMP_PIN) && answers == std::vector<std::string>{"a 31 ok"} && json.empty());
+  CHECK(mockMillis - times["temp"] < 11000);       // values are still sent
+  setOverride(RELAY_DRAIN, false);
+  go(2);
+  CHECK(!json.empty() && json.size() == jsonSize);
 }
 
 static void testFullBuffer() {
@@ -199,6 +220,17 @@ int main() {
   mockAnalog = 468;                                // pH 8.2
   mockClockBase = DateTime(2026, 5, 10, 10, 0).unixtime();
   setup();
+  currentTest = "startup";
+  // a command sent before a reset may be repeated now: it is not executed
+  mockFeederPulses = 0;
+  for (int i = 0; i < 5; i++) {
+    sendLine("c 1 feed");
+    go(0.8);
+  }
+  CHECK(answers.empty() && mockFeederPulses == 0);
+  go(3);
+  sendLine("c 1 feed");
+  CHECK(answers.size() == 1);
   testChecksum();
   testValues();
   testCommands();

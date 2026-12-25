@@ -52,6 +52,11 @@ inline bool mockHasEthernet = true;
 inline int mockMaintain = 0;                       // result of the DHCP lease renewal
 inline int mockMaintainCalls = 0;
 inline bool mockHasBroker = true;
+inline int mockAvailabilityCalls = 0;
+inline bool mockAvailableOnConnect = false;       // availability when the library publishes the default states
+inline bool mockLastWill = false;
+inline std::string mockBroker;
+inline std::vector<std::string> mockSubscribed;
 inline bool mockAvailable = false;                // availability of the home assistant entities
 inline int mockFeederPulses = 0;                   // feeder relay activations
 inline int mockConnections = 0;                    // MQTT connection attempts
@@ -103,7 +108,14 @@ class MockSerial {
     std::string sent;                              // bytes sent by the sketch
     std::function<void(uint8_t)> wire;             // connected device
     bool stuck = false;                            // transmission buffer is always full
-    void begin(unsigned long baud, int = 0, int = 0, int = 0) { _bytesPerMs = baud / 10000.0; }
+    unsigned long baud = 0;
+    int rxPin = -1, txPin = -1;
+    void begin(unsigned long speed, int = 0, int rx = -1, int tx = -1) {
+      baud = speed;
+      rxPin = rx;
+      txPin = tx;
+      _bytesPerMs = baud / 10000.0;
+    }
     void setRxBufferSize(size_t size) { _size = size; }
     int availableForWrite() {
       drain();
@@ -290,8 +302,11 @@ class HADevice {
     void setSoftwareVersion(const char*) {}
     void setManufacturer(const char*) {}
     void enableSharedAvailability() {}
-    void enableLastWill() {}
-    void setAvailability(bool available) { mockAvailable = available; }
+    void enableLastWill() { mockLastWill = true; }
+    void setAvailability(bool available) {
+      mockAvailable = available;
+      mockAvailabilityCalls++;
+    }
 };
 
 class HAMqtt {
@@ -301,17 +316,20 @@ class HAMqtt {
     void setDataPrefix(const char*) {}
     void onMessage(void (*callback)(const char*, const uint8_t*, uint16_t)) { message = callback; }
     void onConnected(void (*callback)()) { _connected = callback; }
-    void begin(const char*, uint16_t, const char*, const char*) {}
+    void begin(const char* address, uint16_t, const char*, const char*) { mockBroker = address; }
     bool isConnected() { return _isConnected && mockHasBroker; }
     void loop() {
       if (isConnected())
         return;
       mockConnections++;
       _isConnected = mockHasBroker;
-      if (_isConnected)
+      if (_isConnected) {
+        mockSubscribed.clear();
         _connected();
+        mockAvailableOnConnect = mockAvailable;
+      }
     }
-    void subscribe(const char*) {}
+    void subscribe(const char* topic) { mockSubscribed.push_back(topic); }
     bool beginPublish(const char* topic, uint16_t size, bool = false) {
       mockPublished.push_back({topic, ""});
       _size = size;

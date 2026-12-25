@@ -514,6 +514,31 @@ static void testWifiModuleFailure() {
   run(1);
   CHECK(!chkLightSwitch.state && !chkSumpSwitch.state && wifi::chkCoolerSwitch.state);
 
+  begin("more commands than usual while the Mega is busy");
+  chkDrainSwitch.command(true, &chkDrainSwitch);
+  run(1);
+  CHECK(on(RELAY_DRAIN_PUMP_PIN));
+  for (HASwitch* entity : {&wifi::chkFilterSwitch, &chkHeaterSwitch, &wifi::chkCoolerSwitch, &chkSumpSwitch, &wifi::chkRepositionSwitch, &wifi::chkCoolerSwitch,
+      &wifi::chkFilterSwitch, &chkHeaterSwitch, &wifi::chkCoolerSwitch, &chkDrainSwitch}) {
+    entity->command(false, entity);
+    wifi::loop();                                  // the Mega is not reading
+    mockMillis += 20;
+  }
+  run(2);
+  CHECK(!on(RELAY_DRAIN_PUMP_PIN) && !on(RELAY_SUMP_PUMP_PIN) && !on(RELAY_HEATER_PIN) && !on(RELAY_FILTER_UV_PIN));
+
+  begin("the Mega restarts before its answer: the command is not executed again");
+  const auto answersWire = Serial1.wire;
+  Serial1.wire = nullptr;
+  wifi::btnFeed.command(&wifi::btnFeed);
+  chkDrainSwitch.command(true, &chkDrainSwitch);
+  run(0.5);
+  CHECK(mockFeederPulses == 1);
+  reboot();
+  Serial1.wire = answersWire;
+  run(15);
+  CHECK(mockFeederPulses == 1 && !on(RELAY_DRAIN_PUMP_PIN) && mockAvailable);
+
   begin("the Mega restarts");
   chkLightSwitch.command(false, &chkLightSwitch);
   run(2);
@@ -591,9 +616,11 @@ static void testPersistence() {
   CHECK(_timers[0].active && !_timers[0].enabled);
   CHECK(!_timers[1].active);
   CHECK(_timers[5].active && _timers[5].relayIndex == RELAY_COOLER && _timers[5].turnOffHour == 3 && _timers[5].turnOffMinute == 4);
+  run(7);                                          // commands are ignored after a restart (wi-fi)
   command("delete all timers");
   reboot();
   CHECK(!_timersEnabled && !_timers[0].active);
+  run(7);
   command("default timers");
   reboot();
   CHECK(_timersEnabled && _timers[4].active);

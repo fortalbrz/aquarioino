@@ -7,14 +7,22 @@ static std::map<int, void (*)()> mockInterrupts;   // not used
 #include "check.h"
 
 static std::vector<std::string> received;          // commands received by the Mega
+static std::map<std::string, std::string> state = {  // values sent by the Mega
+  {"state", "running"}, {"alarm", "ok"}, {"forecast", "unknown"}, {"temp", "27.0"}, {"ph", "8.2"}, {"air_temp", "25.0"}, {"humidity", "60"},
+  {"pressure", "1013"}, {"drain_low", "off"}, {"sump_low", "off"}, {"light", "on"}, {"filter", "on"}, {"heater", "on"}, {"cooler", "off"},
+  {"sump", "on"}, {"repo", "off"}, {"drain", "off"}, {"timers", "on"}, {"feeder", "on"}, {"temp_max", "29.1"}, {"temp_min", "26.0"},
+  {"ph_max", "8.9"}, {"ph_min", "7.5"}, {"turns", "2"}};
 static bool answering = true;
-static bool alive = true;                          // the Mega sends something each second
+static bool alive = true;                          // the Mega sends all values each second
 static unsigned long lastAlive = 0;
 
 static void mega(const std::string& content) {
   char end[8];
   snprintf(end, sizeof(end), "*%02X\n", crc8(content.c_str()));
   Serial2.receive(content + end);
+  const size_t space = content.find(' ', 2);
+  if (content[0] == 'v' && space != std::string::npos && state.count(content.substr(2, space - 2)))
+    state[content.substr(2, space - 2)] = content.substr(space + 1);
 }
 
 static void go(double seconds) {
@@ -22,7 +30,8 @@ static void go(double seconds) {
   while (mockMillis - start < (unsigned long)(seconds * 1000)) {
     if (alive && mockMillis - lastAlive >= 1000) {
       lastAlive = mockMillis;
-      mega("v turns 2");
+      for (const auto& value : std::map<std::string, std::string>(state))
+        mega("v " + value.first + " " + value.second);
     }
     loop();
     mockMillis += 5;
@@ -158,7 +167,7 @@ static void testRetries() {
 
   begin("old commands are not executed");
   answering = false;
-  for (int i = 0; i < 12; i++)                     // more than the queue size
+  for (int i = 0; i < 40; i++)                     // more than the queue size
     chkDrainSwitch.command(true, &chkDrainSwitch);
   go(5.5);
   answering = true;
@@ -181,9 +190,15 @@ static void testSilence() {
   Serial2.receive("noise*00\n");
   go(0.1);
   CHECK(!mockAvailable);
+  mega("v light on");
+  go(1);
+  CHECK(!mockAvailable);                           // some values are still unknown
   alive = true;
   go(3);
   CHECK(mockAvailable && received.empty());
+  mockAvailabilityCalls = 0;
+  go(125);
+  CHECK(mockAvailabilityCalls == 2 && mockAvailable);
 }
 
 static void testNetwork() {
@@ -203,6 +218,9 @@ static void testNetwork() {
   mockHasBroker = true;
   go(15);
   CHECK(sensorState.state == "manual" && sensorAlarm.updates == updates + 1);
+  // the library publishes "off" for all switches when it connects: entities should not be available yet
+  CHECK(!mockAvailableOnConnect && mockAvailable);
+  CHECK(mockSubscribed == (Texts{MQTT_COMMAND_TOPIC, MQTT_TIME_SYNC_TOPIC}));
 
   begin("wi-fi reconnection");
   mockHasWifi = false;
@@ -245,6 +263,12 @@ static void testJson() {
 int main() {
   mockHasWifi = true;
   setup();
+  currentTest = "startup";
+  CHECK(!mockAvailable && mockLastWill && mockBroker == MQTT_BROKER_ADDRESS);
+  CHECK(Serial2.rxPin == 16 && Serial2.txPin == 17 && Serial2.baud == 38400 && _commandId == 254);
+  alive = false;
+  mega("v light on");
+  go(1);
   CHECK(!mockAvailable);
   testValues();
   testCommands();

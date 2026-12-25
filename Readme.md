@@ -118,7 +118,7 @@
  - [2 immersible flow water pump](https://produto.mercadolivre.com.br/MLB-2205913740-motor-bomba-submersa-para-aquario-fontes-agua-bivolt-_JM) (cheap / low flow pump of around 3w - *optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*)
  - [1 external water pump 12v](https://produto.mercadolivre.com.br/MLB-2138007025-mini-bomba-6v-a-12v-agua-ar-vacuo-aquario-rs-385-_JM) (*water / air / vacuum*, i.e. "water reposition" pump - *optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*)
  - 1 real time clock module RTC DS3231 (*optional, but required by timers*)
- - 1 ethernet module ENC28J60 (or W5100 / W5500) **or** 1 ESP32 board (ESP32-WROOM-32) with 2 resistors (1k and 2k olhm) and a 5v USB phone charger (*optional, required by home assistant integration: see [LAN or Wi-fi](#lan-or-wi-fi)*)
+ - 1 ethernet module ENC28J60 (or W5100 / W5500) **or** 1 ESP32 board (ESP32-WROOM-32) with 3 resistors (2 x 1k and 1 x 2k olhm) and a 5v USB phone charger (*optional, required by home assistant integration: see [LAN or Wi-fi](#lan-or-wi-fi)*)
  - [1 LCD 16 x 2 display module](https://produto.mercadolivre.com.br/MLB-2679096309-display-lcd-16x2-1602-fundo-verde-_JM) and 1 trimpot 10k olhm (*optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*) 
  - [6 tactile push button keys](https://produto.mercadolivre.com.br/MLB-1858468268-kit-10x-chave-tactil-push-button-6x6x5mm-arduino-eletrnica-_JM) and 6 x resistors 1k olhm (*optional, see [config flags](https://github.com/fortalbrz/aquarioino#configuration-flags)*)
  - [6 female recessed sockets](https://produto.mercadolivre.com.br/MLB-1844503844-6-tomada-embutir-fmea-preta-3-pinos-10a-painel-aparelho-_JM) (*optional: pretty relay outputs on wooden case...*) 
@@ -175,7 +175,7 @@ On Wi-fi, all the aquarium control stays on the Mega: if the ESP32, the Wi-fi or
 | Mega          | ESP32         | Remark                                                                                               |
 |---------------|---------------|------------------------------------------------------------------------------------------------------|
 | pin 18 (TX1)  | GPIO 16 (RX2) | **[IMPORTANT]** by a voltage divider (the ESP32 is a 3.3v board): see below                          |
-| pin 19 (RX1)  | GPIO 17 (TX2) | direct (a 1k olhm resistor in series is a good protection against wiring mistakes)                   |
+| pin 19 (RX1)  | GPIO 17 (TX2) | **[IMPORTANT]** by a 1k olhm resistor in series (protects both boards if just one of them is on)     |
 | Gnd           | GND           | required                                                                                             |
 | no connection | USB port      | power: a 5v USB phone charger (the ESP32 needs up to 500 mA: do not use the "5V" pin of the Mega)     |
 
@@ -185,6 +185,8 @@ Mega pin 18 ----[ 1k ]----+---- ESP32 GPIO 16
                         [ 2k ]
                           |
 Mega Gnd -----------------+---- ESP32 GND
+
+Mega pin 19 ----[ 1k ]--------- ESP32 GPIO 17
 ```
 
 Boards with an ESP32-WROVER use GPIO 16 and 17 for their memory: choose other pins (*LINK_RX_PIN* and *LINK_TX_PIN*).
@@ -195,13 +197,24 @@ Boards with an ESP32-WROVER use GPIO 16 and 17 for their memory: choose other pi
 
   1. Unplug the pumps, heater and lamps from the power outlets.
   2. On the Arduino IDE, install the "esp32" boards (by Espressif Systems) and the "home-assistant-integration" library, and select the board "ESP32 Dev Module".
-  3. Set the network name, passwords and broker on *aquarioino_wifi.ino*, and upload it to the ESP32 (still not connected to the Mega).
+  3. Set the network name, passwords and broker on *aquarioino_wifi.ino*, and upload it to the ESP32 (still not connected to the Mega). Unplug the ESP32 after that: two boards connected to home assistant as the same device disturb each other.
   4. Set *USE_WIFI_MODULE* to true on *aquarioino.ino*, and upload it to the Mega.
   5. Turn everything off. Move the lights relay wire from pin 19 to 33, and the UV filter relay wire from pin 18 to 34. Remove the ethernet module.
   6. Connect the ESP32 as shown above, and turn on the power.
   7. Check on home assistant if the entities are available, and test the lights and the UV filter before plugging everything back.
 
-To go back to LAN: disconnect the ESP32 **before** uploading the sketch with *USE_WIFI_MODULE* as false, and then move the two relay wires back.
+To go back to LAN:
+
+  1. Unplug the pumps, heater and lamps from the power outlets.
+  2. Unplug the ESP32 from its charger **and** from the Mega. Do not leave it on: both boards are the same device for home assistant, and the broker would keep disconnecting them.
+  3. Upload *aquarioino.ino* with *USE_WIFI_MODULE* as false.
+  4. Turn everything off, move the two relay wires back (lights to pin 19 and UV filter to pin 18) and connect the ethernet module.
+
+### Wi-fi remarks
+
+  - Commands are ignored during the first 6 s after a restart of the Mega, and a command that does not reach it in 5 s is discarded: check the entity state on home assistant.
+  - The "states" message waits while the "drain" or "water reposition" pumps are running.
+  - After a connection, the entities are "unavailable" until all values are received from the Mega (up to 10 s).
 
 ## Assembly 
 
@@ -422,7 +435,8 @@ On Wi-fi, the network settings (WIFI_SSID, WIFI_PASSWORD and MQTT_*) are at the 
 | NETWORK_CONNECT_TIMEOUT              | 2000               | maximum time waiting for the MQTT broker (in miliseconds)                                                                                 |
 | BUTTON_DEBOUNCE_TIME                 | 50                 | push buttons debounce (in miliseconds)                                                                                                    |
 | LOOP_FROZEN_TIME                     | 30000              | pumps and heater are turned off if the main loop freezes for this long (in miliseconds, maximum: 65000) - see [safety](#safety)           |
-| LINK_BAUD_RATE                       | 57600              | Wi-fi only: speed of the serial link (the same on both sketches)                                                                          |
+| LINK_BAUD_RATE                       | 38400              | Wi-fi only: speed of the serial link (the same on both sketches)                                                                          |
+| LINK_STARTUP_TIME                    | 6000               | Wi-fi only: commands are ignored for this long after a restart of the Mega (in miliseconds) - do not reduce it                            |
 | LINK_REFRESH_TIME                    | 10000              | Wi-fi only: period to send all values again to the wi-fi module (in miliseconds)                                                          |
 | LINK_COMMAND_MEMORY_TIME             | 10000              | Wi-fi only: a command repeated by the wi-fi module during this time is not executed again (in miliseconds)                                |
 | CLOCK_MAX_FAILURES                   | 10                 | consecutive clock reading failures (one each second) to suspend the timers                                                                |

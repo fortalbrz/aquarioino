@@ -42,11 +42,11 @@
 //
 #define LINK_RX_PIN 16                             // connected to the Mega pin 18 (TX1) - [IMPORTANT] by a voltage divider (5v to 3.3v)!
 #define LINK_TX_PIN 17                             // connected to the Mega pin 19 (RX1)
-#define LINK_BAUD_RATE 57600                       // the same of "aquarioino.ino"
+#define LINK_BAUD_RATE 38400                       // the same of "aquarioino.ino"
 #define LINK_TIMEOUT 30000UL                       // entities are "unavailable" if nothing is received from the Mega for this long
 #define LINK_ANSWER_TIME 1000UL                    // time waiting for the answer of a command
 #define LINK_ATTEMPTS 3                            // a command is sent up to 3 times...
-#define LINK_COMMAND_MAX_AGE 5000UL                // ...and it is discarded after this time: an old "turn on" should not be executed later
+#define LINK_COMMAND_MAX_AGE 5000UL                // ...and it is discarded after this time: an old "turn on" should not be executed later (keep it below "LINK_STARTUP_TIME" of "aquarioino.ino")
 #define WIFI_RETRY_TIME 30000UL                    // retry time for the wi-fi connection
 #define DEBUG_MODE false                           // enable/disables serial debugging messages (USB)
 
@@ -61,7 +61,7 @@
 
 #define LINK_LINE_SIZE 64                          // the Mega only stores 64 received bytes: do not change
 #define LINK_COMMAND_SIZE 53                       // maximum command size (52 characters)
-#define LINK_QUEUE_SIZE 8                          // commands waiting to be sent
+#define LINK_QUEUE_SIZE 32                         // commands waiting to be sent
 #define LINK_RX_BUFFER_SIZE 4096                   // connecting to the broker may take some seconds
 #define JSON_MAX_SIZE 32768
 
@@ -188,6 +188,7 @@ char _line[LINK_LINE_SIZE];                        // line that is being receive
 size_t _lineLength = 0;
 bool _discardLine = false;                         // line is too long
 bool _megaFound = false;                           // the Mega is answering
+bool _published = false;                           // home assistant has the current values
 unsigned long _lastLineTime = 0;                   // last valid line
 // commands (circular queue)
 Command _commands[LINK_QUEUE_SIZE];
@@ -394,6 +395,11 @@ void onConnected() {
   //
   // connection to MQTT broker is established: publishes all known values
   //
+  // [IMPORTANT] the library publishes "off" for all entities right after this function: they are "unavailable" until
+  // the real values are published (or automations would see a heater failure, for example)
+  //
+  _published = false;
+  device.setAvailability(false);
   mqtt.subscribe(MQTT_COMMAND_TOPIC);
   mqtt.subscribe(MQTT_TIME_SYNC_TOPIC);
   for (Value& item : _values)
@@ -608,24 +614,37 @@ void handleNetwork() {
   if (!mqtt.isConnected())
     return;
 
-  if (millis() - _lastAvailabilityTime >= MQTT_AVAILABILITY_TIME) {
-    _lastAvailabilityTime = millis();
-    device.setAvailability(_megaFound);
-  }
-  for (Value& item : _values)
+  bool complete = _megaFound;
+  for (Value& item : _values) {
     if (item.changed && item.publish(item.text))
       item.changed = false;
+    if (item.changed || item.text[0] == '\0')
+      complete = false;
+  }
+  if (complete && !_published) {
+    // all values were received and published
+    _published = true;
+    _lastAvailabilityTime = millis();
+    device.setAvailability(true);
+  }
+  if (millis() - _lastAvailabilityTime >= MQTT_AVAILABILITY_TIME) {
+    _lastAvailabilityTime = millis();
+    device.setAvailability(_published);
+  }
 }
 
 void loop() {
-  const bool megaFound = _megaFound;
   receiveLink();
-  if (_megaFound && millis() - _lastLineTime >= LINK_TIMEOUT)
-    _megaFound = false;
-  if (_megaFound != megaFound) {
-    device.setAvailability(_megaFound);
+  if (_megaFound && millis() - _lastLineTime >= LINK_TIMEOUT) {
+    // forgets the values: entities are available again when all of them are received
+    _megaFound = _published = false;
+    for (Value& item : _values) {
+      item.text[0] = '\0';
+      item.changed = false;
+    }
+    device.setAvailability(false);
     #if (DEBUG_MODE == true)
-      Serial.println(_megaFound ? "the Mega is connected" : "the Mega is not answering!");
+      Serial.println("the Mega is not answering!");
     #endif
   }
   sendCommands();

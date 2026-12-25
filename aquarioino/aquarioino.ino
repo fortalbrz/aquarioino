@@ -319,8 +319,9 @@
 #define BUTTON_DEBOUNCE_TIME 50UL                  // push button debounce
 #define LOOP_FROZEN_TIME 30000U                    // pumps and heater are turned off if the main loop freezes for this long (maximum: 65000)
 #define CLOCK_MAX_FAILURES 10                      // consecutive clock reading failures (one each second) to suspend the timers
-#define LINK_BAUD_RATE 57600                       // serial link with the wi-fi module (the same of "aquarioino_wifi.ino")
+#define LINK_BAUD_RATE 38400                       // serial link with the wi-fi module (the same of "aquarioino_wifi.ino")
 #define LINK_REFRESH_TIME 10000UL                  // time to send all values again to the wi-fi module
+#define LINK_STARTUP_TIME 6000UL                   // commands of the wi-fi module are ignored after a restart (do not reduce it: a command sent before the restart is repeated for up to 5 s)
 #define LINK_COMMAND_MEMORY_TIME 10000UL           // a command repeated by the wi-fi module during this time is not executed again
 #define DHCP_REBIND_FAILED 3                       // "Ethernet.maintain" result (do not change)
 //
@@ -2832,7 +2833,10 @@ void loadDefaultTimers() {
     char _linkLine[LINK_LINE_SIZE];                // line that is being received
     byte _linkLineLength = 0;
     bool _linkDiscardLine = false;                 // line is too long
+    bool _linkStarted = false;                     // commands are accepted (see "LINK_STARTUP_TIME")
+    unsigned long _linkStartTime = 0;
     uint16_t _linkLastCommand = 0;                 // last command executed (hash)...
+    int _linkLastCommandId = -1;
     unsigned long _linkLastCommandTime = 0;        // ...when...
     bool _linkLastCommandSuccess = false;          // ...and its result
     bool _linkHasLastCommand = false;
@@ -2909,6 +2913,8 @@ void loadDefaultTimers() {
 
     void setupHomeAssistant() {
       Serial1.begin(LINK_BAUD_RATE);
+      _linkStarted = false;
+      _linkStartTime = millis();
     }
 
     void writeLinkMeasure(Print& out, const __FlashStringHelper* name, const measure& m, byte digits) {
@@ -2989,7 +2995,7 @@ void loadDefaultTimers() {
 
     void sendLinkStates() {
       //
-      // sends the states json: it is the only message that takes some time (~ 0.3 s with the default timers)
+      // sends the states json: it is the only message that takes some time (~ 0.4 s with the default timers)
       //
       CountingPrint counter;
       writeStates(counter);
@@ -3023,11 +3029,16 @@ void loadDefaultTimers() {
         return;
       command++;
 
+      if (!_linkStarted)
+        // [IMPORTANT] maybe it was already executed before a restart: a pump should not be turned on again
+        return;
+
       // the module repeats a command if the answer was lost: it should not be executed again ("feed", for example)
       const uint16_t hash = linkHash(_linkLine);
-      const bool repeated = _linkHasLastCommand && hash == _linkLastCommand && millis() - _linkLastCommandTime < LINK_COMMAND_MEMORY_TIME;
+      const bool repeated = _linkHasLastCommand && id == _linkLastCommandId && hash == _linkLastCommand && millis() - _linkLastCommandTime < LINK_COMMAND_MEMORY_TIME;
       if (!repeated) {
         _linkLastCommand = hash;
+        _linkLastCommandId = (int)id;
         _linkLastCommandTime = millis();
         _linkHasLastCommand = true;
         _linkLastCommandSuccess = executeMqttCommand(command);
@@ -3064,8 +3075,12 @@ void loadDefaultTimers() {
       //
       // exchanges messages with the wi-fi module (sends just one message on each main loop)
       //
+      if (!_linkStarted && millis() - _linkStartTime >= LINK_STARTUP_TIME)
+        _linkStarted = true;
       receiveLink();
 
+      // the json takes some time: it waits for the pumps that may flood the house
+      const bool canWait = !_relayOn[RELAY_DRAIN] && !_relayOn[RELAY_REPOSITION];
       if (_linkAnswerId >= 0) {
         LinkLine line;
         line.print(F("a "));
@@ -3074,7 +3089,7 @@ void loadDefaultTimers() {
         if (line.trySend())
           _linkAnswerId = -1;
       }
-      else if (_linkStatesRequested) {
+      else if (_linkStatesRequested && canWait) {
         _linkStatesRequested = false;
         sendLinkStates();
       }

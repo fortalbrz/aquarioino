@@ -71,7 +71,7 @@ wires move **only when Wi-fi is used**:
 | Mega | ESP32 | Remark |
 |---|---|---|
 | pin 18 (TX1) | GPIO 16 (RX2) | through a divider: 1k in series, 2k from the ESP32 pin to GND (5 V -> 3.3 V) |
-| pin 19 (RX1) | GPIO 17 (TX2) | direct |
+| pin 19 (RX1) | GPIO 17 (TX2) | through a 1k resistor in series |
 | GND | GND | required |
 | - | USB port | power from a 5 V USB phone charger (peaks of ~500 mA), not from the Mega 5 V pin |
 
@@ -80,7 +80,7 @@ for memory: the pins are flags on the ESP32 sketch.
 
 ## Serial link
 
-Text lines, 57600 baud, `<content>*<checksum>\n`, where the checksum is a CRC-8 as two hexadecimal digits. Lines with a
+Text lines, 38400 baud (57600 has an error of 2.1% on the Mega), `<content>*<checksum>\n`, where the checksum is a CRC-8 as two hexadecimal digits. Lines with a
 wrong checksum are discarded. A line has at most 63 characters from ESP32 to Mega, because the Mega only stores 64
 received bytes.
 
@@ -90,14 +90,15 @@ received bytes.
   every 10 s. One line for each main loop, and only if it fits on the transmission buffer: it never waits.
 - `v temp -`: the sensor is not available.
 - `a <id> ok` / `a <id> invalid`: answer to a command.
-- `j <piece>`: the json of the "states" command, in pieces. It is the only slow message (~0.3 s with the default
-  timers).
+- `j <piece>`: the json of the "states" command, in pieces. It is the only slow message (~0.4 s with the default
+  timers, ~1.8 s with 50), so it waits while the drain or reposition pumps are running.
 
 **ESP32 -> Mega**
 
 - `c <id> <text>`: a command, with the same text of the topic *aquarioino/cmd*.
   - Just one at a time. Without an answer in 1 s it is sent again, up to 3 times.
   - The Mega does not execute the same id twice (just answers it again): "feed" never feeds twice.
+  - The Mega ignores commands during its first 6 s: a command executed just before a restart is not repeated.
   - Commands received while the Mega does not answer are discarded, not stored: an old "turn on" must not run later.
 
 New commands, also available on LAN: `set temp max: 29.1`, `set temp min: 26`, `set ph max: 8.9`, `set ph min: 7.5`,
@@ -106,7 +107,8 @@ New commands, also available on LAN: `set temp max: 29.1`, `set temp min: 26`, `
 ## ESP32 behaviour
 
 - Same library (*home-assistant-integration*), device id, entity ids and topics of the LAN way.
-- Entities become "unavailable" after 30 s without any valid line from the Mega, and come back with the next one.
+- Entities become "unavailable" after 30 s without any valid line from the Mega, and come back when all values are
+  received again.
 - Reconnects to Wi-fi and MQTT by itself.
 - Switches show the state reported by the Mega, never the one that was asked.
 - *ha/datetime* is sent to the Mega as the "time" command.
@@ -131,7 +133,7 @@ New commands, also available on LAN: `set temp max: 29.1`, `set temp min: 26`, `
 
 ## Decided by the builder (please check)
 
-Approach A, pins 33 and 34, Serial1, 57600 baud, 30 s to become unavailable, and entities declared on both sketches
+Approach A, pins 33 and 34, Serial1, 38400 baud, 30 s to become unavailable, and entities declared on both sketches
 instead of a shared file (each sketch is still a single file, easy to flash).
 
 ## Delivery
