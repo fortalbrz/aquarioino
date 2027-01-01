@@ -2,6 +2,8 @@
 
 # Aquarium.ino 
 
+![logo](img/logo_animated.gif)
+
 ## Arduino Aquarium Automation (with Home Assistant) 
 
 **(with Arduino Mega 2560 Pro Mini)**
@@ -891,11 +893,20 @@ Timers and alarms can be programmed (number entities and/or home assistant comma
 
 
 #### Other Arduino/Home Assistant projects
-   
-MIT licence:
+  
+   - [fortalbrz/fluxoino](https://github.com/fortalbrz/fluxoino): automated robot to prevent water leakages with arduino and home assistant
+   - [fortalbrz/gardenino](https://github.com/fortalbrz/gardenino): automated garden robot with arduino and home assistant
 
-   - https://github.com/fortalbrz/fluxoino: automated robot to prevent water leakages with arduino and home assistant
-   - https://github.com/fortalbrz/gardenino: automated garden robot with arduino and home assistant
+
+## Author
+
+- **[Jorge Albuquerque](mailto:quantamentalguy@gmail.com)**, Ph.D. [[LinkedIn](https://www.linkedin.com/in/jorgealbuquerque)] [[X](https://x.com/quantamentalguy)]
+- GitHub: [fortalbrz/aquarioino](https://github.com/fortalbrz/aquarioino)
+
+
+## License
+
+ [`MIT`](LICENSE) 
 
 ---
  2023 - 2026 - Jorge Albuquerque (jorgealbuquerque@gmail.com)
