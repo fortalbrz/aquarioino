@@ -1,0 +1,40 @@
+version = 1
+
+# The last table that matches a file wins.
+
+# Documentation, texts, images and other content.
+[[annotations]]
+path = [
+    "**",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2023 Jorge Albuquerque"
+SPDX-License-Identifier = "CC-BY-4.0"
+
+# Code, scripts, tests, build, CI and configuration files.
+[[annotations]]
+path = [
+    "tests/**",
+    "**/*.py",
+    "**/*.ino",
+    "**/*.h",
+    "**/*.c",
+    "**/*.cpp",
+    "**/*.m",
+    "**/*.js",
+    "**/*.mjs",
+    "**/*.ipynb",
+    "**/*.toml",
+    "**/*.yaml",
+    "**/*.yml",
+    "**/*.cmd",
+    "**/*.bat",
+    "**/*.lock",
+    "**/Makefile",
+    "**/CMakeLists.txt",
+    "**/.git*",
+    "**/.env.example",
+    "**/.python-version",
+]
+SPDX-FileCopyrightText = "2023 Jorge Albuquerque"
+SPDX-License-Identifier = "Apache-2.0"

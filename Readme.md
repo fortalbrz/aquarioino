@@ -906,7 +906,15 @@ Timers and alarms can be programmed (number entities and/or home assistant comma
 
 ## License
 
- [`MIT`](LICENSE) 
+This repository is licensed by type of file:
+
+- **Source code** (including scripts, tests, build, CI and configuration files, and the code snippets in the documentation):
+  [Apache License 2.0](LICENSE-APACHE).
+- **Everything else** (documentation, texts, diagrams and images):
+  [Creative Commons Attribution 4.0 International (CC BY 4.0)](LICENSE-CC-BY).
+
+When you reuse or redistribute this project, keep the copyright notices, the [NOTICE](NOTICE) file and the attribution
+to the author with a link to this repository. [REUSE.toml](REUSE.toml) maps every file to its license.
 
 ---
  2023 - 2026 - Jorge Albuquerque (jorgealbuquerque@gmail.com)
